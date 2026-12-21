@@ -1,0 +1,282 @@
+import { describe, expect, it } from 'vitest';
+import { SqliteAdapter } from '../server/src/db/sqliteAdapter.js';
+import { translatePlaceholders } from '../server/src/db/postgresAdapter.js';
+import { runMigrations, exportSqlDump } from '../server/src/db/database.js';
+import { seedDemoData } from '../server/src/db/seed.js';
+import {
+  buildRelativesIndex,
+  computeGenerations,
+  traceLineage,
+  wouldCreateCycle,
+} from '../server/src/services/treeEngine.js';
+import { approveSubmission, insertRelationshipSafe } from '../server/src/services/submissionService.js';
+import { getHydratedFamilySnapshot } from '../server/src/services/familyQueryService.js';
+import { resolveMediaUrl } from '../server/src/services/imageService.js';
+import type { PersonRecord, RelationshipRecord } from '../server/src/types/domain.js';
+import { newId, nowIso } from '../server/src/utils/security.js';
+
+function makePerson(id: string, name: string): PersonRecord {
+  const ts = nowIso();
+  return {
+    id,
+    full_name: name,
+    other_names: null,
+    gender: null,
+    birth_date: null,
+    birth_year: null,
+    birth_date_approx: 0,
+    death_date: null,
+    death_year: null,
+    death_date_approx: 0,
+    is_living: 1,
+    birthplace: null,
+    residence: null,
+    occupation: null,
+    biography: null,
+    photo_id: null,
+    avatar_config: '{}',
+    branch_id: null,
+    confidence_level: 'documented',
+    confidence_source: null,
+    visibility: 'family',
+    hide_exact_birth_for_living: 1,
+    is_sample: 0,
+    created_by: null,
+    created_at: ts,
+    updated_at: ts,
+  };
+}
+
+describe('Family Tree Relationship Engine', () => {
+  it('supports adding a parent ABOVE an existing first-registered person (Felix -> Father)', () => {
+    const felix = makePerson('felix', 'Felix');
+    const father = makePerson('father', 'Felix Father');
+    const grandfather = makePerson('grandfather', 'Felix Grandfather');
+
+    let gens = computeGenerations([felix], []);
+    expect(gens.get('felix')).toBe(1);
+
+    const rels: RelationshipRecord[] = [
+      {
+        id: 'r1',
+        person_a_id: 'father',
+        person_b_id: 'felix',
+        relationship_type: 'parent_child',
+        direction: 'a_is_parent_of_b',
+        parent_role: 'father',
+        spouse_status: null,
+        notes: null,
+        confidence_level: 'documented',
+        is_sample: 0,
+        created_at: nowIso(),
+        updated_at: nowIso(),
+      },
+    ];
+    gens = computeGenerations([felix, father], rels);
+    expect(gens.get('father')).toBe(1);
+    expect(gens.get('felix')).toBe(2);
+
+    rels.push({
+      id: 'r2',
+      person_a_id: 'grandfather',
+      person_b_id: 'father',
+      relationship_type: 'parent_child',
+      direction: 'a_is_parent_of_b',
+      parent_role: 'father',
+      spouse_status: null,
+      notes: null,
+      confidence_level: 'oral_history',
+      is_sample: 0,
+      created_at: nowIso(),
+      updated_at: nowIso(),
+    });
+    gens = computeGenerations([felix, father, grandfather], rels);
+    expect(gens.get('grandfather')).toBe(1);
+    expect(gens.get('father')).toBe(2);
+    expect(gens.get('felix')).toBe(3);
+  });
+
+  it('prevents circular ancestry relationships', () => {
+    const rels: RelationshipRecord[] = [
+      {
+        id: 'r1',
+        person_a_id: 'grandparent',
+        person_b_id: 'parent',
+        relationship_type: 'parent_child',
+        direction: 'a_is_parent_of_b',
+        parent_role: 'father',
+        spouse_status: null,
+        notes: null,
+        confidence_level: 'documented',
+        is_sample: 0,
+        created_at: nowIso(),
+        updated_at: nowIso(),
+      },
+      {
+        id: 'r2',
+        person_a_id: 'parent',
+        person_b_id: 'child',
+        relationship_type: 'parent_child',
+        direction: 'a_is_parent_of_b',
+        parent_role: 'father',
+        spouse_status: null,
+        notes: null,
+        confidence_level: 'documented',
+        is_sample: 0,
+        created_at: nowIso(),
+        updated_at: nowIso(),
+      },
+    ];
+
+    expect(wouldCreateCycle('child', 'grandparent', rels)).toBe(true);
+    expect(wouldCreateCycle('child', 'child', rels)).toBe(true);
+    expect(wouldCreateCycle('unrelated', 'child', rels)).toBe(false);
+  });
+
+  it('derives siblings from shared parents without duplicating explicit links', () => {
+    const p = makePerson('parent', 'Parent');
+    const c1 = makePerson('c1', 'Child One');
+    const c2 = makePerson('c2', 'Child Two');
+    const rels: RelationshipRecord[] = [
+      {
+        id: 'r1',
+        person_a_id: 'parent',
+        person_b_id: 'c1',
+        relationship_type: 'parent_child',
+        direction: 'a_is_parent_of_b',
+        parent_role: 'mother',
+        spouse_status: null,
+        notes: null,
+        confidence_level: 'documented',
+        is_sample: 0,
+        created_at: nowIso(),
+        updated_at: nowIso(),
+      },
+      {
+        id: 'r2',
+        person_a_id: 'parent',
+        person_b_id: 'c2',
+        relationship_type: 'parent_child',
+        direction: 'a_is_parent_of_b',
+        parent_role: 'mother',
+        spouse_status: null,
+        notes: null,
+        confidence_level: 'documented',
+        is_sample: 0,
+        created_at: nowIso(),
+        updated_at: nowIso(),
+      },
+    ];
+
+    const idx = buildRelativesIndex([p, c1, c2], rels);
+    expect(idx.get('c1')?.siblings.map((s) => s.personId)).toEqual(['c2']);
+    expect(idx.get('c2')?.siblings.map((s) => s.personId)).toEqual(['c1']);
+  });
+});
+
+describe('Cloud Compatibility Helpers (PostgreSQL & Vercel Blob)', () => {
+  it('translates SQLite positional placeholders safely to PostgreSQL $n parameters', () => {
+    expect(
+      translatePlaceholders("SELECT * FROM users WHERE email = ? AND note != 'why?' AND role = ?")
+    ).toBe("SELECT * FROM users WHERE email = $1 AND note != 'why?' AND role = $2");
+  });
+
+  it('resolves both local upload paths and cloud Blob URLs cleanly', () => {
+    expect(resolveMediaUrl('profiles/abc.webp')).toBe('/uploads/profiles/abc.webp');
+    expect(resolveMediaUrl('https://xyz.public.blob.vercel-storage.com/p.webp')).toBe(
+      'https://xyz.public.blob.vercel-storage.com/p.webp'
+    );
+    expect(resolveMediaUrl(null)).toBeNull();
+  });
+});
+
+describe('Database Migrations, Approval Workflow & Lineage', () => {
+  it('runs migrations, seeds demo data, approves bidirectional parent submission, and exports SQL', async () => {
+    const db = new SqliteAdapter(':memory:');
+    await runMigrations(db);
+    const seedRes = await seedDemoData(db);
+    expect(seedRes.seeded).toBe(true);
+
+    const beforeSnapshot = await getHydratedFamilySnapshot(db, 'admin');
+    expect(beforeSnapshot.persons.length).toBe(12);
+    expect(beforeSnapshot.stats.totalGenerations).toBe(4);
+    expect(beforeSnapshot.stats.sampleDataActive).toBe(true);
+
+    const guestSnapshot = await getHydratedFamilySnapshot(db, 'guest');
+    const guestElena = guestSnapshot.persons.find((p) => p.id === 'person_elena');
+    expect(guestElena?.birthDate).toBe('1994');
+
+    const adminUser = {
+      id: 'user_admin_sample',
+      email: 'admin@samplefamily.org',
+      displayName: 'Elena Alderwood',
+      role: 'admin' as const,
+      linkedPersonId: 'person_elena',
+      isActive: true,
+      createdAt: nowIso(),
+    };
+    const approved = await approveSubmission(db, 'sub_sample_lucas', adminUser, 'Looks great!');
+    expect(approved.createdPersonId).toBeTruthy();
+
+    const ts = nowIso();
+    const subId = newId('sub');
+    await db.execute(
+      `INSERT INTO submissions (
+        id, submission_type, target_person_id, submitted_by_user_id,
+        contributor_name, contributor_email, contributor_relation,
+        payload_json, status, created_at, updated_at
+      ) VALUES (?, 'new_person', NULL, 'user_contrib_sample', 'Daniel', 'd@example.com', 'Descendant', ?, 'pending', ?, ?)`,
+      [
+        subId,
+        JSON.stringify({
+          person: { fullName: 'Elder Alderwood', birthDate: '1870', isLiving: false },
+          relationships: [
+            {
+              type: 'parent_child',
+              existingPersonId: 'person_samuel',
+              newPersonRole: 'parent',
+              parentRole: 'father',
+            },
+          ],
+        }),
+        ts,
+        ts,
+      ]
+    );
+
+    const parentApproved = await approveSubmission(
+      db,
+      subId,
+      adminUser,
+      'Added ancestor above Samuel'
+    );
+    const afterSnapshot = await getHydratedFamilySnapshot(db, 'admin');
+    const elder = afterSnapshot.persons.find((p) => p.id === parentApproved.createdPersonId);
+    const samuel = afterSnapshot.persons.find((p) => p.id === 'person_samuel');
+    expect(elder?.generation).toBe(1);
+    expect(samuel?.generation).toBe(2);
+
+    const lineage = traceLineage(
+      'person_elena',
+      afterSnapshot.persons,
+      afterSnapshot.relationships
+    );
+    expect(lineage.ancestorIds).toContain(elder!.id);
+
+    await expect(
+      insertRelationshipSafe(db, {
+        personAId: 'person_elena',
+        personBId: elder!.id,
+        type: 'parent_child',
+        parentRole: 'parent',
+      })
+    ).rejects.toThrow(/circular ancestry/i);
+
+    const sqlDump = await exportSqlDump(db);
+    expect(sqlDump).toContain('CREATE TABLE');
+    expect(sqlDump).toContain('Elder Alderwood');
+    expect(sqlDump).not.toContain('INSERT INTO "sessions"');
+
+    await db.close();
+  });
+});

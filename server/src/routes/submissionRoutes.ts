@@ -1,0 +1,211 @@
+import { Router } from 'express';
+import { z } from 'zod';
+import { getDb } from '../db/database.js';
+import { requireAuth } from '../middleware/auth.js';
+import { submissionLimiter } from '../middleware/rateLimit.js';
+import { getAppSettingsMap } from '../services/familyQueryService.js';
+import { buildFieldDiffs, type SubmissionPayload } from '../services/submissionService.js';
+import type { PersonRecord } from '../types/domain.js';
+import { asyncHandler } from '../utils/asyncHandler.js';
+import { newId, nowIso } from '../utils/security.js';
+
+export const submissionRouter = Router();
+
+const proposedRelationshipSchema = z.object({
+  type: z.enum(['parent_child', 'spouse', 'sibling']),
+  existingPersonId: z.string().min(1),
+  newPersonRole: z.enum(['parent', 'child']).optional(),
+  parentRole: z.enum(['father', 'mother', 'parent']).optional(),
+  spouseStatus: z.enum(['married', 'former', 'partner', 'widowed']).optional(),
+  notes: z.string().max(300).optional(),
+});
+
+const submissionSchema = z.object({
+  submissionType: z.enum([
+    'new_person',
+    'edit_person',
+    'add_relationship',
+    'new_story',
+    'upload_photo',
+  ]),
+  targetPersonId: z.string().nullable().optional(),
+  contributorName: z.string().min(2, 'Please tell us your name.').max(120),
+  contributorEmail: z.string().email().optional().or(z.literal('')).nullable(),
+  contributorRelation: z.string().max(120).optional().nullable(),
+  familyAccessCode: z.string().optional(),
+  payload: z.object({
+    person: z
+      .object({
+        fullName: z.string().min(1).max(160),
+        otherNames: z.string().max(160).nullable().optional(),
+        gender: z.enum(['male', 'female', 'other', 'unknown']).nullable().optional(),
+        birthDate: z.string().max(40).nullable().optional(),
+        birthYear: z.number().int().min(1400).max(2100).nullable().optional(),
+        birthDateApprox: z.boolean().optional(),
+        deathDate: z.string().max(40).nullable().optional(),
+        deathYear: z.number().int().min(1400).max(2100).nullable().optional(),
+        deathDateApprox: z.boolean().optional(),
+        isLiving: z.boolean().optional(),
+        birthplace: z.string().max(160).nullable().optional(),
+        residence: z.string().max(160).nullable().optional(),
+        occupation: z.string().max(160).nullable().optional(),
+        biography: z.string().max(4000).nullable().optional(),
+        branchId: z.string().nullable().optional(),
+        confidenceLevel: z
+          .enum(['verified', 'documented', 'oral_history', 'unverified', 'unknown'])
+          .optional(),
+        confidenceSource: z.string().max(300).nullable().optional(),
+        avatarConfig: z.record(z.unknown()).optional(),
+        photoId: z.string().nullable().optional(),
+        removePhoto: z.boolean().optional(),
+      })
+      .optional(),
+    relationships: z.array(proposedRelationshipSchema).optional(),
+    story: z
+      .object({
+        title: z.string().max(180),
+        content: z.string().max(10000),
+        category: z.string().optional(),
+        factType: z.enum(['documented_fact', 'oral_recollection']).optional(),
+        eventYear: z.number().int().min(1400).max(2100).nullable().optional(),
+        generationLabel: z.string().max(80).nullable().optional(),
+        personId: z.string().nullable().optional(),
+        branchId: z.string().nullable().optional(),
+      })
+      .optional(),
+    photoId: z.string().nullable().optional(),
+    targetPersonId: z.string().nullable().optional(),
+    note: z.string().max(1000).nullable().optional(),
+  }),
+});
+
+submissionRouter.post(
+  '/',
+  submissionLimiter,
+  asyncHandler(async (req, res) => {
+    if (req.user?.role === 'viewer') {
+      res.status(403).json({
+        error:
+          'Your account is currently set to Viewer only. Ask your family administrator for Contributor access.',
+      });
+      return;
+    }
+
+    const parsed = submissionSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.errors[0]?.message || 'Please review your entered details and try again.',
+      });
+      return;
+    }
+
+    const db = getDb();
+    const settings = await getAppSettingsMap(db);
+    const data = parsed.data;
+
+    if (!req.user) {
+      if (settings.allow_public_submissions === 'false') {
+        res.status(401).json({ error: 'Please sign in before sending your family details.' });
+        return;
+      }
+      const providedCode = (data.familyAccessCode || '').trim();
+      if (!providedCode || providedCode !== settings.family_access_code) {
+        res.status(403).json({
+          error:
+            'Please enter the family access code or sign in so we know you belong to the family.',
+        });
+        return;
+      }
+    }
+
+    const ts = nowIso();
+    const subId = newId('sub');
+    const targetPersonId = data.targetPersonId || data.payload.targetPersonId || null;
+
+    let diffs: Array<{ fieldName: string; oldValue: string | null; newValue: string | null }> = [];
+    if (data.submissionType === 'edit_person' && targetPersonId && data.payload.person) {
+      const existing = await db.queryOne<PersonRecord>('SELECT * FROM persons WHERE id = ?', [
+        targetPersonId,
+      ]);
+      if (!existing) {
+        res.status(404).json({ error: 'The selected family member record was not found.' });
+        return;
+      }
+      diffs = buildFieldDiffs(
+        existing,
+        data.payload.person as NonNullable<SubmissionPayload['person']>
+      );
+    }
+
+    await db.transaction(async (tx) => {
+      await tx.execute(
+        `INSERT INTO submissions (
+          id, submission_type, target_person_id, submitted_by_user_id,
+          contributor_name, contributor_email, contributor_relation,
+          payload_json, status, admin_note, reviewed_by, reviewed_at, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL, NULL, NULL, ?, ?)`,
+        [
+          subId,
+          data.submissionType,
+          targetPersonId,
+          req.user?.id || null,
+          data.contributorName.trim(),
+          data.contributorEmail || req.user?.email || null,
+          data.contributorRelation || null,
+          JSON.stringify(data.payload),
+          ts,
+          ts,
+        ]
+      );
+
+      for (const d of diffs) {
+        await tx.execute(
+          `INSERT INTO submission_changes (id, submission_id, field_name, old_value, new_value)
+           VALUES (?, ?, ?, ?, ?)`,
+          [newId('chg'), subId, d.fieldName, d.oldValue, d.newValue]
+        );
+      }
+
+      await tx.execute(
+        `INSERT INTO approval_history (id, submission_id, action, actor_user_id, actor_name, note, created_at)
+         VALUES (?, ?, 'submitted', ?, ?, ?, ?)`,
+        [
+          newId('ah'),
+          subId,
+          req.user?.id || null,
+          data.contributorName.trim(),
+          data.payload.note || 'Submitted via guided family form.',
+          ts,
+        ]
+      );
+    });
+
+    res.status(201).json({
+      submission: {
+        id: subId,
+        status: 'pending',
+        createdAt: ts,
+      },
+      message:
+        'Thank you! Your details have been sent for family administrator review and will appear on the tree once approved.',
+    });
+  })
+);
+
+submissionRouter.get(
+  '/mine',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const db = getDb();
+    const rows = await db.query<Record<string, unknown>>(
+      `SELECT s.*, p.full_name as target_person_name
+       FROM submissions s
+       LEFT JOIN persons p ON p.id = s.target_person_id
+       WHERE s.submitted_by_user_id = ?
+       ORDER BY s.created_at DESC`,
+      [req.user!.id]
+    );
+
+    res.json({ submissions: rows });
+  })
+);
