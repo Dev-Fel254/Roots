@@ -27,8 +27,12 @@ export function resolveMediaUrl(storedPath: string | null | undefined): string |
   return `/uploads/${storedPath}`;
 }
 
+export function isBlobStorageConfigured(): boolean {
+  return Boolean(env.blobToken || env.blobStoreId);
+}
+
 export function ensureUploadDirs(): void {
-  if (env.blobToken || env.isVercel) return;
+  if (isBlobStorageConfigured() || env.isVercel) return;
   fs.mkdirSync(path.join(env.uploadDir, 'originals'), { recursive: true });
   fs.mkdirSync(path.join(env.uploadDir, 'profiles'), { recursive: true });
   fs.mkdirSync(path.join(env.uploadDir, 'thumbs'), { recursive: true });
@@ -72,23 +76,24 @@ export async function processUploadedPhoto(options: {
     .webp({ quality: 80 })
     .toBuffer();
 
-  // In Vercel / cloud deployments with BLOB_READ_WRITE_TOKEN, persist to Vercel Blob CDN
-  if (env.blobToken) {
+  // In Vercel / cloud deployments with Vercel Blob (OIDC BLOB_STORE_ID or BLOB_READ_WRITE_TOKEN)
+  if (isBlobStorageConfigured()) {
+    const tokenOpt = env.blobToken ? { token: env.blobToken } : {};
     const [origBlob, profileBlob, thumbBlob] = await Promise.all([
       put(`roots-and-branches/${originalRel}`, orientedOriginalBuffer, {
         access: 'public',
         contentType: origMime,
-        token: env.blobToken,
+        ...tokenOpt,
       }),
       put(`roots-and-branches/${profileRel}`, profileBuffer, {
         access: 'public',
         contentType: 'image/webp',
-        token: env.blobToken,
+        ...tokenOpt,
       }),
       put(`roots-and-branches/${thumbRel}`, thumbBuffer, {
         access: 'public',
         contentType: 'image/webp',
-        token: env.blobToken,
+        ...tokenOpt,
       }),
     ]);
 
@@ -107,7 +112,7 @@ export async function processUploadedPhoto(options: {
 
   if (env.isVercel) {
     throw new Error(
-      'Photo uploads on Vercel require BLOB_READ_WRITE_TOKEN to be configured in Vercel Storage.'
+      'Photo uploads on Vercel require a connected Vercel Blob store (BLOB_STORE_ID or BLOB_READ_WRITE_TOKEN).'
     );
   }
 

@@ -103,7 +103,9 @@ uploadRouter.post(
     } catch (err) {
       const message =
         err instanceof Error &&
-        (err.message.includes('Please choose') || err.message.includes('BLOB_READ_WRITE_TOKEN'))
+        (err.message.includes('Please choose') ||
+          err.message.includes('BLOB_STORE_ID') ||
+          err.message.includes('BLOB_READ_WRITE_TOKEN'))
           ? err.message
           : 'We could not save that photograph. Please try a JPG, PNG, or WEBP image under 15 MB.';
       res.status(400).json({ error: message });

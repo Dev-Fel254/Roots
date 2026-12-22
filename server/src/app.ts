@@ -13,7 +13,7 @@ import { authRouter } from './routes/authRoutes.js';
 import { familyRouter } from './routes/familyRoutes.js';
 import { submissionRouter } from './routes/submissionRoutes.js';
 import { uploadRouter } from './routes/uploadRoutes.js';
-import { ensureUploadDirs } from './services/imageService.js';
+import { ensureUploadDirs, isBlobStorageConfigured } from './services/imageService.js';
 
 let initPromise: Promise<void> | null = null;
 
@@ -80,7 +80,7 @@ export function createApp() {
 
   app.use(attachUser);
 
-  if (!env.blobToken && !env.isVercel) {
+  if (!isBlobStorageConfigured() && !env.isVercel) {
     app.use('/uploads', express.static(env.uploadDir));
   }
 
@@ -90,7 +90,7 @@ export function createApp() {
       ok: true,
       application: 'Roots & Branches',
       dialect: db.dialect,
-      storage: env.blobToken ? 'vercel-blob' : 'local-disk',
+      storage: isBlobStorageConfigured() ? 'vercel-blob' : 'local-disk',
       timestamp: new Date().toISOString(),
     });
   });

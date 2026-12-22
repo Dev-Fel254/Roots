@@ -23,6 +23,7 @@ export const env = {
   familyAccessCode: process.env.FAMILY_ACCESS_CODE || 'ROOTS-FAMILY-2026',
   postgresUrl: postgresUrl.startsWith('postgres') ? postgresUrl : '',
   blobToken: process.env.BLOB_READ_WRITE_TOKEN || '',
+  blobStoreId: process.env.BLOB_STORE_ID || '',
   databasePath: path.resolve(
     projectRoot,
     process.env.DATABASE_PATH || './data/roots_and_branches.db'
