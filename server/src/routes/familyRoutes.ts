@@ -29,6 +29,24 @@ familyRouter.get(
       ),
     ]);
 
+    const featuredMembers = [...snapshot.persons]
+      .sort((a, b) => {
+        const aHasPhoto = a.thumbUrl || a.photoUrl ? 1 : 0;
+        const bHasPhoto = b.thumbUrl || b.photoUrl ? 1 : 0;
+        if (aHasPhoto !== bHasPhoto) return bHasPhoto - aHasPhoto;
+        return a.generation - b.generation;
+      })
+      .slice(0, 10)
+      .map((p) => ({
+        id: p.id,
+        fullName: p.fullName,
+        photoUrl: p.photoUrl,
+        thumbUrl: p.thumbUrl,
+        avatarConfig: p.avatarConfig,
+        generation: p.generation,
+        birthYear: p.birthYear,
+      }));
+
     res.json({
       stats: snapshot.stats,
       generationalSummary: snapshot.generationalSummary,
@@ -42,6 +60,7 @@ familyRouter.get(
         allowPublicSubmissions: snapshot.settings.allow_public_submissions !== 'false',
       },
       featuredStories,
+      featuredMembers,
     });
   })
 );

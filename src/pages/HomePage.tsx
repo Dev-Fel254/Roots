@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { motion } from 'framer-motion';
+import { AnimatePresence, motion } from 'framer-motion';
 import {
   ArrowRight,
   BookOpen,
@@ -14,10 +14,26 @@ import {
   UserPlus,
   Users,
 } from 'lucide-react';
+import { PersonAvatar, ProfilePortrait } from '../components/PersonAvatar';
 import { usePreferences } from '../context/PreferencesContext';
 import { useAutoRefresh } from '../hooks/useAutoRefresh';
 import { apiFetch } from '../lib/api';
-import type { BranchDTO, GenerationalSummaryItem, StoryItem } from '../types/family';
+import type {
+  AvatarConfig,
+  BranchDTO,
+  GenerationalSummaryItem,
+  StoryItem,
+} from '../types/family';
+
+interface FeaturedMemberItem {
+  id: string;
+  fullName: string;
+  photoUrl: string | null;
+  thumbUrl: string | null;
+  avatarConfig: AvatarConfig;
+  generation: number;
+  birthYear: number | null;
+}
 
 interface OverviewResponse {
   stats: {
@@ -37,123 +53,261 @@ interface OverviewResponse {
     sampleDataActive: boolean;
   };
   featuredStories: StoryItem[];
+  featuredMembers?: FeaturedMemberItem[];
 }
 
-function AnimatedHeritageTreeIllustration() {
+const FALLBACK_PORTRAITS: AvatarConfig[] = [
+  {
+    skinTone: '#B57B56',
+    hairStyle: 'short',
+    hairColor: '#231F20',
+    clothingStyle: 'collar',
+    clothingColor: '#1B3B2B',
+    accessory: 'none',
+    expression: 'warm',
+    backgroundTone: '#E9EFE7',
+  },
+  {
+    skinTone: '#8B5638',
+    hairStyle: 'bun',
+    hairColor: '#A9A9AE',
+    clothingStyle: 'traditional',
+    clothingColor: '#7A3E48',
+    accessory: 'round_glasses',
+    expression: 'gentle',
+    backgroundTone: '#F5EFE2',
+  },
+  {
+    skinTone: '#D49E7A',
+    hairStyle: 'parted',
+    hairColor: '#A9A9AE',
+    clothingStyle: 'vest',
+    clothingColor: '#5C4033',
+    accessory: 'mustache',
+    expression: 'proud',
+    backgroundTone: '#EFE7DF',
+  },
+  {
+    skinTone: '#EAC0A2',
+    hairStyle: 'wavy',
+    hairColor: '#4A3222',
+    clothingStyle: 'sweater',
+    clothingColor: '#4F6D58',
+    accessory: 'earrings',
+    expression: 'warm',
+    backgroundTone: '#E5ECEA',
+  },
+  {
+    skinTone: '#5E3924',
+    hairStyle: 'curly',
+    hairColor: '#231F20',
+    clothingStyle: 'jacket',
+    clothingColor: '#3D4F63',
+    accessory: 'glasses',
+    expression: 'serene',
+    backgroundTone: '#E7EBF0',
+  },
+];
+
+const BRANCH_SLOTS = [
+  { cx: 80, cy: 112, size: 64, delay: 0.52, floatY: -4, duration: 4.2 },
+  { cx: 126, cy: 64, size: 62, delay: 0.62, floatY: -5, duration: 4.6 },
+  { cx: 180, cy: 52, size: 74, delay: 0.72, floatY: -6, duration: 4.0 },
+  { cx: 234, cy: 64, size: 62, delay: 0.82, floatY: -5, duration: 4.8 },
+  { cx: 280, cy: 108, size: 64, delay: 0.92, floatY: -4, duration: 4.4 },
+];
+
+function AnimatedHeritageTreeIllustration({
+  members = [],
+}: {
+  members?: FeaturedMemberItem[];
+}) {
+  const [rotationOffset, setRotationOffset] = useState(0);
+
+  useEffect(() => {
+    if (members.length <= BRANCH_SLOTS.length) {
+      setRotationOffset(0);
+      return;
+    }
+    const timer = window.setInterval(() => {
+      setRotationOffset((prev) => (prev + 1) % members.length);
+    }, 4500);
+    return () => window.clearInterval(timer);
+  }, [members.length]);
+
+  const slotItems = BRANCH_SLOTS.map((slot, idx) => {
+    const member =
+      members.length > 0
+        ? idx < members.length
+          ? members[(idx + rotationOffset) % members.length]
+          : null
+        : null;
+    return { slot, member, fallback: FALLBACK_PORTRAITS[idx % FALLBACK_PORTRAITS.length] };
+  });
+
   return (
-    <svg
-      viewBox="0 0 360 300"
-      className="w-full max-w-sm mx-auto drop-shadow-sm"
+    <div
+      className="relative w-full max-w-sm mx-auto aspect-[360/300] select-none"
       role="img"
-      aria-label="Animated family heritage tree illustration"
+      aria-label="Animated family heritage tree with family portraits"
     >
-      {/* Subtle ground hill */}
-      <path
-        d="M30 272 Q180 245 330 272"
-        fill="none"
-        stroke="currentColor"
-        strokeOpacity="0.2"
-        strokeWidth="3"
-        strokeLinecap="round"
-      />
-
-      {/* Roots */}
-      <motion.path
-        d="M180 240 C175 256, 150 264, 120 272 M180 240 C185 256, 210 264, 240 272 M180 242 C180 258, 178 268, 180 278"
-        fill="none"
-        stroke="#6D4C3D"
-        strokeWidth="4"
-        strokeLinecap="round"
-        initial={{ pathLength: 0, opacity: 0 }}
-        animate={{ pathLength: 1, opacity: 0.9 }}
-        transition={{ duration: 1.1, ease: 'easeOut' }}
-      />
-
-      {/* Trunk & Primary Branches */}
-      <motion.path
-        d="M180 242 C180 198, 178 160, 180 115"
-        fill="none"
-        stroke="#5C4033"
-        strokeWidth="10"
-        strokeLinecap="round"
-        initial={{ pathLength: 0 }}
-        animate={{ pathLength: 1 }}
-        transition={{ duration: 0.9, ease: 'easeOut' }}
-      />
-      <motion.path
-        d="M179 165 C145 140, 115 126, 86 105"
-        fill="none"
-        stroke="#5C4033"
-        strokeWidth="6"
-        strokeLinecap="round"
-        initial={{ pathLength: 0 }}
-        animate={{ pathLength: 1 }}
-        transition={{ duration: 0.9, delay: 0.25 }}
-      />
-      <motion.path
-        d="M181 155 C215 130, 245 118, 274 98"
-        fill="none"
-        stroke="#5C4033"
-        strokeWidth="6"
-        strokeLinecap="round"
-        initial={{ pathLength: 0 }}
-        animate={{ pathLength: 1 }}
-        transition={{ duration: 0.9, delay: 0.35 }}
-      />
-      <motion.path
-        d="M180 122 C164 95, 146 76, 130 56 M180 122 C198 92, 214 75, 234 56"
-        fill="none"
-        stroke="#5C4033"
-        strokeWidth="4.5"
-        strokeLinecap="round"
-        initial={{ pathLength: 0 }}
-        animate={{ pathLength: 1 }}
-        transition={{ duration: 0.8, delay: 0.45 }}
-      />
-
-      {/* Foliage Canopies & Heritage Nodes */}
-      {[
-        { cx: 86, cy: 100, r: 34, fill: '#6E8F76', delay: 0.55 },
-        { cx: 274, cy: 94, r: 36, fill: '#4F775A', delay: 0.6 },
-        { cx: 130, cy: 58, r: 32, fill: '#2D5A3F', delay: 0.68 },
-        { cx: 232, cy: 58, r: 32, fill: '#6E8F76', delay: 0.72 },
-        { cx: 180, cy: 48, r: 38, fill: '#1B3B2B', delay: 0.78 },
-      ].map((leaf, i) => (
-        <motion.circle
-          key={i}
-          cx={leaf.cx}
-          cy={leaf.cy}
-          r={leaf.r}
-          fill={leaf.fill}
-          opacity="0.88"
-          initial={{ scale: 0, opacity: 0 }}
-          animate={{ scale: 1, opacity: 0.88 }}
-          transition={{ duration: 0.5, delay: leaf.delay, type: 'spring' }}
-        />
-      ))}
-
-      {/* Subtle gold family nodes on branches */}
-      {[
-        { cx: 86, cy: 100 },
-        { cx: 130, cy: 58 },
-        { cx: 180, cy: 48 },
-        { cx: 232, cy: 58 },
-        { cx: 274, cy: 94 },
-      ].map((node, i) => (
-        <motion.circle
-          key={`node-${i}`}
-          cx={node.cx}
-          cy={node.cy}
-          r="7"
-          fill="#FAF6EE"
-          stroke="#C59B43"
+      <svg viewBox="0 0 360 300" className="w-full h-full drop-shadow-sm">
+        {/* Subtle ground hill */}
+        <path
+          d="M30 272 Q180 245 330 272"
+          fill="none"
+          stroke="currentColor"
+          strokeOpacity="0.2"
           strokeWidth="3"
-          initial={{ scale: 0 }}
-          animate={{ scale: 1 }}
-          transition={{ delay: 0.9 + i * 0.07 }}
+          strokeLinecap="round"
         />
+
+        {/* Roots */}
+        <motion.path
+          d="M180 240 C175 256, 150 264, 120 272 M180 240 C185 256, 210 264, 240 272 M180 242 C180 258, 178 268, 180 278"
+          fill="none"
+          stroke="#6D4C3D"
+          strokeWidth="4"
+          strokeLinecap="round"
+          initial={{ pathLength: 0, opacity: 0 }}
+          animate={{ pathLength: 1, opacity: 0.9 }}
+          transition={{ duration: 1.1, ease: 'easeOut' }}
+        />
+
+        {/* Trunk & Primary Branches */}
+        <motion.path
+          d="M180 242 C180 198, 178 160, 180 115"
+          fill="none"
+          stroke="#5C4033"
+          strokeWidth="10"
+          strokeLinecap="round"
+          initial={{ pathLength: 0 }}
+          animate={{ pathLength: 1 }}
+          transition={{ duration: 0.9, ease: 'easeOut' }}
+        />
+        <motion.path
+          d="M179 165 C145 140, 115 126, 80 112"
+          fill="none"
+          stroke="#5C4033"
+          strokeWidth="6"
+          strokeLinecap="round"
+          initial={{ pathLength: 0 }}
+          animate={{ pathLength: 1 }}
+          transition={{ duration: 0.9, delay: 0.25 }}
+        />
+        <motion.path
+          d="M181 155 C215 130, 245 118, 280 108"
+          fill="none"
+          stroke="#5C4033"
+          strokeWidth="6"
+          strokeLinecap="round"
+          initial={{ pathLength: 0 }}
+          animate={{ pathLength: 1 }}
+          transition={{ duration: 0.9, delay: 0.35 }}
+        />
+        <motion.path
+          d="M180 122 C164 95, 146 76, 126 64 M180 122 C198 92, 214 75, 234 64 M180 115 C180 90, 180 72, 180 52"
+          fill="none"
+          stroke="#5C4033"
+          strokeWidth="4.5"
+          strokeLinecap="round"
+          initial={{ pathLength: 0 }}
+          animate={{ pathLength: 1 }}
+          transition={{ duration: 0.8, delay: 0.45 }}
+        />
+
+        {/* Soft organic glow halo behind each portrait medallion */}
+        {BRANCH_SLOTS.map((slot, i) => (
+          <motion.circle
+            key={`halo-${i}`}
+            cx={slot.cx}
+            cy={slot.cy}
+            r={slot.size * 0.56}
+            fill="#4F775A"
+            opacity="0.24"
+            initial={{ scale: 0, opacity: 0 }}
+            animate={{ scale: [1, 1.06, 1], opacity: 0.24 }}
+            transition={{
+              scale: { repeat: Infinity, duration: slot.duration, ease: 'easeInOut' },
+              opacity: { duration: 0.5, delay: slot.delay },
+            }}
+          />
+        ))}
+      </svg>
+
+      {/* Animated Circular Family Portrait Medallions */}
+      {slotItems.map(({ slot, member, fallback }, idx) => (
+        <motion.div
+          key={idx}
+          style={{
+            left: `${(slot.cx / 360) * 100}%`,
+            top: `${(slot.cy / 300) * 100}%`,
+            width: `${(slot.size / 360) * 100}%`,
+            height: `${(slot.size / 300) * 100}%`,
+          }}
+          className="absolute -translate-x-1/2 -translate-y-1/2 group"
+          initial={{ scale: 0, opacity: 0 }}
+          animate={{
+            scale: 1,
+            opacity: 1,
+            y: [0, slot.floatY, 0],
+          }}
+          transition={{
+            scale: { type: 'spring', stiffness: 220, damping: 16, delay: slot.delay },
+            opacity: { duration: 0.4, delay: slot.delay },
+            y: {
+              repeat: Infinity,
+              duration: slot.duration,
+              ease: 'easeInOut',
+              delay: slot.delay,
+            },
+          }}
+          whileHover={{ scale: 1.14, zIndex: 20 }}
+        >
+          <AnimatePresence mode="wait">
+            <motion.div
+              key={member ? member.id : `fallback-${idx}`}
+              initial={{ opacity: 0, scale: 0.88 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.88 }}
+              transition={{ duration: 0.4 }}
+              className="w-full h-full"
+            >
+              {member ? (
+                <Link
+                  to={`/tree?focus=${member.id}`}
+                  title={`${member.fullName}${member.birthYear ? ` (b. ${member.birthYear})` : ''}`}
+                  className="block w-full h-full rounded-full p-0.5 bg-gradient-to-br from-[#C59B43] to-[#6E8F76] shadow-lg ring-2 ring-[var(--bg-surface)]"
+                >
+                  <ProfilePortrait
+                    fullName={member.fullName}
+                    photoUrl={member.photoUrl}
+                    thumbUrl={member.thumbUrl}
+                    avatarConfig={member.avatarConfig}
+                    size={slot.size}
+                    className="!w-full !h-full"
+                  />
+                </Link>
+              ) : (
+                <div className="w-full h-full rounded-full p-0.5 bg-gradient-to-br from-[#6E8F76] to-[#C59B43]/80 shadow-md ring-2 ring-[var(--bg-surface)] opacity-90">
+                  <PersonAvatar
+                    config={fallback}
+                    size={slot.size}
+                    className="!w-full !h-full rounded-full"
+                  />
+                </div>
+              )}
+            </motion.div>
+          </AnimatePresence>
+
+          {member && (
+            <span className="pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity absolute left-1/2 -translate-x-1/2 -bottom-7 whitespace-nowrap px-2 py-0.5 rounded-full text-[11px] font-semibold bg-[#1B3B2B] text-[#FAF6EE] shadow-md z-30">
+              {member.fullName}
+            </span>
+          )}
+        </motion.div>
       ))}
-    </svg>
+    </div>
   );
 }
 
@@ -233,7 +387,7 @@ export function HomePage() {
             transition={{ duration: 0.5 }}
           >
             <div className="surface-card rounded-3xl p-6 bg-[var(--bg-surface)]/80">
-              <AnimatedHeritageTreeIllustration />
+              <AnimatedHeritageTreeIllustration members={data?.featuredMembers || []} />
               <p className="text-center text-xs sm:text-sm text-[var(--text-secondary)] mt-3 italic font-serif-heritage">
                 “Everyone is part of the story, and every generation deserves a place in it.”
               </p>
