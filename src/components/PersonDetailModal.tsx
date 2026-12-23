@@ -8,6 +8,7 @@ import {
   Edit3,
   GitBranch,
   Heart,
+  Lock,
   MapPin,
   ShieldCheck,
   Sparkles,
@@ -15,6 +16,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
 import { usePreferences } from '../context/PreferencesContext';
 import { apiFetch } from '../lib/api';
 import type { LineageResult, PersonDTO, PersonRelatives, StoryItem } from '../types/family';
@@ -65,6 +67,7 @@ export function PersonDetailModal({
   onSelectPerson: (id: string) => void;
   onTraceLineage?: (id: string) => void;
 }) {
+  const { user } = useAuth();
   const { t } = usePreferences();
   const [loading, setLoading] = useState(false);
   const [person, setPerson] = useState<PersonDTO | null>(null);
@@ -433,14 +436,29 @@ export function PersonDetailModal({
                       Add a Relative to {person.fullName.split(' ')[0]}
                     </Link>
 
-                    <Link
-                      to={`/add-details?mode=edit&personId=${person.id}`}
-                      onClick={onClose}
-                      className="px-4 py-2.5 rounded-xl text-sm font-semibold border border-[var(--border-warm)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-muted)] inline-flex items-center gap-2"
-                    >
-                      <Edit3 className="w-4 h-4" />
-                      {t('editProfile')}
-                    </Link>
+                    {user ? (
+                      user.role !== 'viewer' && (
+                        <Link
+                          to={`/add-details?mode=edit&personId=${person.id}`}
+                          onClick={onClose}
+                          className="px-4 py-2.5 rounded-xl text-sm font-semibold border border-[var(--border-warm)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-muted)] inline-flex items-center gap-2"
+                        >
+                          <Edit3 className="w-4 h-4" />
+                          {t('editProfile')}
+                        </Link>
+                      )
+                    ) : (
+                      <Link
+                        to={`/signin?redirect=${encodeURIComponent(
+                          `/add-details?mode=edit&personId=${person.id}`
+                        )}`}
+                        onClick={onClose}
+                        className="px-4 py-2.5 rounded-xl text-sm font-semibold border border-[var(--border-warm)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-muted)] inline-flex items-center gap-2"
+                      >
+                        <Lock className="w-4 h-4 text-[var(--accent-earth)]" />
+                        Sign In to Edit
+                      </Link>
+                    )}
                   </div>
 
                   {onTraceLineage && (

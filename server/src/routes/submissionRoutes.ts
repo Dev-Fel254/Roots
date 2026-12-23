@@ -103,6 +103,19 @@ submissionRouter.post(
     const settings = await getAppSettingsMap(db);
     const data = parsed.data;
 
+    const requiresSignInForEdit =
+      data.submissionType === 'edit_person' ||
+      data.submissionType === 'add_relationship' ||
+      data.submissionType === 'upload_photo';
+
+    if (requiresSignInForEdit && !req.user) {
+      res.status(401).json({
+        error: 'Please sign in before editing or updating an existing family record.',
+        code: 'AUTH_REQUIRED',
+      });
+      return;
+    }
+
     if (!req.user) {
       if (settings.allow_public_submissions === 'false') {
         res.status(401).json({ error: 'Please sign in before sending your family details.' });

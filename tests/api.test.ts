@@ -89,6 +89,20 @@ describe('End-to-End API & Security Integration', () => {
     const viewerAdmin = await request('/api/admin/dashboard', { cookie: viewerCookie });
     expect(viewerAdmin.status).toBe(403);
 
+    // 2b. Unauthenticated visitors cannot edit an existing record even with the Family Access Code
+    const anonEdit = await request('/api/submissions', {
+      method: 'POST',
+      body: JSON.stringify({
+        submissionType: 'edit_person',
+        targetPersonId: 'person_samuel',
+        contributorName: 'Anonymous Visitor',
+        familyAccessCode: 'TEST-CODE-2026',
+        payload: { person: { fullName: 'Tampered Name' } },
+      }),
+    });
+    expect(anonEdit.status).toBe(401);
+    expect(anonEdit.json.code).toBe('AUTH_REQUIRED');
+
     const contribLogin = await request('/api/auth/login', {
       method: 'POST',
       body: JSON.stringify({

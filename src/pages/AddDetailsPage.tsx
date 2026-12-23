@@ -6,6 +6,8 @@ import {
   ArrowRight,
   CheckCircle2,
   HeartHandshake,
+  Lock,
+  LogIn,
   Search,
   Send,
   Sparkles,
@@ -18,7 +20,11 @@ import { DEFAULT_AVATAR_CONFIG, ProfilePortrait } from '../components/PersonAvat
 import { useAuth } from '../context/AuthContext';
 import { usePreferences } from '../context/PreferencesContext';
 import { apiFetch } from '../lib/api';
-import type { AvatarConfig, BranchDTO, PersonDTO } from '../types/family';
+import {
+  getRelationshipCandidates,
+  parseBirthYearFromInput,
+} from '../lib/relationshipFilters';
+import type { AvatarConfig, BranchDTO, PersonDTO, RelationshipRecord } from '../types/family';
 
 type RelationChoice =
   | 'mother'
@@ -114,6 +120,7 @@ export function AddDetailsPage() {
   const [searchParams] = useSearchParams();
 
   const [persons, setPersons] = useState<PersonDTO[]>([]);
+  const [relationships, setRelationships] = useState<RelationshipRecord[]>([]);
   const [branches, setBranches] = useState<BranchDTO[]>([]);
   const [step, setStep] = useState(0);
   const [personSubStep, setPersonSubStep] = useState(0);
@@ -133,11 +140,16 @@ export function AddDetailsPage() {
     return INITIAL_DRAFT;
   });
 
-  // Load existing people & branches for relationship pickers
+  // Load existing people, relationships & branches for relationship pickers
   useEffect(() => {
-    apiFetch<{ persons: PersonDTO[]; branches: BranchDTO[] }>('/api/family/tree')
+    apiFetch<{
+      persons: PersonDTO[];
+      relationships: RelationshipRecord[];
+      branches: BranchDTO[];
+    }>('/api/family/tree')
       .then((data) => {
         setPersons(data.persons);
+        setRelationships(data.relationships || []);
         setBranches(data.branches);
       })
       .catch(() => {
@@ -217,6 +229,38 @@ export function AddDetailsPage() {
   }, [persons, searchFilter]);
 
   const anchorPerson = persons.find((p) => p.id === draft.anchorPersonId);
+  const isEditUrlMode = searchParams.get('mode') === 'edit';
+  const editRequiresSignIn = !user && (isEditUrlMode || draft.recordMode === 'edit');
+
+  const relationshipCandidates = useMemo(() => {
+    return getRelationshipCandidates({
+      persons,
+      relationships,
+      recordMode: draft.recordMode,
+      targetPersonId: draft.targetPersonId || undefined,
+      anchorPersonId: draft.anchorPersonId || undefined,
+      anchorRelation: draft.anchorRelation,
+      subjectBirthYear: parseBirthYearFromInput(draft.birthDate),
+      selectedFatherId: draft.fatherId,
+      selectedMotherId: draft.motherId,
+      selectedSpouseId: draft.spouseId,
+      selectedChildIds: draft.childIds,
+      selectedSiblingIds: draft.siblingIds,
+    });
+  }, [
+    persons,
+    relationships,
+    draft.recordMode,
+    draft.targetPersonId,
+    draft.anchorPersonId,
+    draft.anchorRelation,
+    draft.birthDate,
+    draft.fatherId,
+    draft.motherId,
+    draft.spouseId,
+    draft.childIds,
+    draft.siblingIds,
+  ]);
 
   const selectExistingPersonForCorrection = (p: PersonDTO) => {
     setDraft((d) => ({
@@ -583,6 +627,46 @@ export function AddDetailsPage() {
     },
   ];
 
+  if (editRequiresSignIn && (isEditUrlMode || step >= 2)) {
+    const returnTo = `/add-details${
+      searchParams.toString() ? `?${searchParams.toString()}` : ''
+    }`;
+    return (
+      <div className="max-w-xl mx-auto px-4 py-12">
+        <div className="surface-card rounded-3xl p-7 sm:p-9 text-center space-y-5">
+          <div className="w-14 h-14 rounded-2xl bg-[var(--bg-muted)] flex items-center justify-center mx-auto">
+            <Lock className="w-7 h-7 text-[var(--accent-earth)]" />
+          </div>
+          <h1 className="font-serif-heritage text-3xl font-bold">
+            Sign In Required to Edit Records
+          </h1>
+          <p className="text-[var(--text-secondary)]">
+            To protect existing family records from accidental changes, please sign in before editing or updating a relative’s details.
+          </p>
+          <div className="flex flex-wrap justify-center gap-3 pt-2">
+            <Link
+              to={`/signin?redirect=${encodeURIComponent(returnTo)}`}
+              className="btn-primary px-6 py-3 rounded-xl font-semibold inline-flex items-center gap-2"
+            >
+              <LogIn className="w-4 h-4" />
+              Sign In to Continue
+            </Link>
+            <button
+              type="button"
+              onClick={() => {
+                setDraft((d) => ({ ...d, recordMode: 'new', targetPersonId: '' }));
+                setStep(1);
+              }}
+              className="px-5 py-3 rounded-xl border border-[var(--border-warm)] font-semibold cursor-pointer"
+            >
+              Back
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="max-w-3xl mx-auto px-4 py-8 space-y-6">
       {/* Progress Header */}
@@ -731,16 +815,38 @@ export function AddDetailsPage() {
                           : 'border-[var(--border-warm)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-muted)]'
                       }`}
                     >
-                      <span className="font-bold text-base block">
+                      <span className="font-bold text-base inline-flex items-center gap-1.5">
+                        {!user && <Lock className="w-4 h-4 text-[var(--accent-earth)]" />}
                         Yes, I want to update an existing record
                       </span>
-                      <span className="text-sm text-[var(--text-secondary)]">
-                        Search below to select your record and suggest updates.
+                      <span className="text-sm text-[var(--text-secondary)] block">
+                        {user
+                          ? 'Search below to select a record and suggest updates.'
+                          : 'Sign in required before editing an existing family record.'}
                       </span>
                     </button>
                   </div>
 
-                  {draft.recordMode === 'edit' && (
+                  {draft.recordMode === 'edit' && !user && (
+                    <div className="rounded-2xl border border-[var(--accent-gold)]/60 bg-[var(--bg-canvas)] p-5 space-y-3">
+                      <div className="flex items-center gap-2 font-semibold">
+                        <Lock className="w-5 h-5 text-[var(--accent-earth)]" />
+                        <span>Please sign in to edit an existing record</span>
+                      </div>
+                      <p className="text-sm text-[var(--text-secondary)]">
+                        Anyone with the link can add a new submission for review, but editing existing records requires signing in first.
+                      </p>
+                      <Link
+                        to={`/signin?redirect=${encodeURIComponent('/add-details?mode=edit')}`}
+                        className="btn-primary inline-flex items-center gap-2 px-5 py-2.5 rounded-xl font-semibold text-sm"
+                      >
+                        <LogIn className="w-4 h-4" />
+                        Sign In to Edit Records
+                      </Link>
+                    </div>
+                  )}
+
+                  {draft.recordMode === 'edit' && user && (
                     <div className="space-y-3 pt-2">
                       <div className="relative">
                         <Search className="w-4 h-4 text-[var(--text-secondary)] absolute left-3.5 top-1/2 -translate-y-1/2" />
@@ -892,7 +998,7 @@ export function AddDetailsPage() {
                     className="w-full px-3.5 py-2.5 rounded-xl border border-[var(--border-warm)] bg-[var(--bg-canvas)]"
                   >
                     <option value="">Unknown or not listed yet</option>
-                    {persons.map((p) => (
+                    {relationshipCandidates.fathers.map((p) => (
                       <option key={p.id} value={p.id}>
                         {p.fullName} {p.birthYear ? `(b. ${p.birthYear})` : ''}
                       </option>
@@ -908,7 +1014,7 @@ export function AddDetailsPage() {
                     className="w-full px-3.5 py-2.5 rounded-xl border border-[var(--border-warm)] bg-[var(--bg-canvas)]"
                   >
                     <option value="">Unknown or not listed yet</option>
-                    {persons.map((p) => (
+                    {relationshipCandidates.mothers.map((p) => (
                       <option key={p.id} value={p.id}>
                         {p.fullName} {p.birthYear ? `(b. ${p.birthYear})` : ''}
                       </option>
@@ -926,7 +1032,7 @@ export function AddDetailsPage() {
                     className="w-full px-3.5 py-2.5 rounded-xl border border-[var(--border-warm)] bg-[var(--bg-canvas)]"
                   >
                     <option value="">None / Not listed yet</option>
-                    {persons.map((p) => (
+                    {relationshipCandidates.spouses.map((p) => (
                       <option key={p.id} value={p.id}>
                         {p.fullName}
                       </option>
@@ -968,7 +1074,7 @@ export function AddDetailsPage() {
                     className="w-full px-3.5 py-2.5 rounded-xl border border-[var(--border-warm)] bg-[var(--bg-canvas)]"
                   >
                     <option value="">Select an existing person who is their child...</option>
-                    {persons.map((p) => (
+                    {relationshipCandidates.children.map((p) => (
                       <option key={p.id} value={p.id}>
                         {p.fullName}
                       </option>
@@ -977,7 +1083,47 @@ export function AddDetailsPage() {
                   <div className="flex flex-wrap gap-1.5 mt-2">
                     {draft.childIds.map((cid) => {
                       const p = persons.find((x) => x.id === cid);
-                      return (
+                      if (editRequiresSignIn && (isEditUrlMode || step >= 2)) {
+    const returnTo = `/add-details${
+      searchParams.toString() ? `?${searchParams.toString()}` : ''
+    }`;
+    return (
+      <div className="max-w-xl mx-auto px-4 py-12">
+        <div className="surface-card rounded-3xl p-7 sm:p-9 text-center space-y-5">
+          <div className="w-14 h-14 rounded-2xl bg-[var(--bg-muted)] flex items-center justify-center mx-auto">
+            <Lock className="w-7 h-7 text-[var(--accent-earth)]" />
+          </div>
+          <h1 className="font-serif-heritage text-3xl font-bold">
+            Sign In Required to Edit Records
+          </h1>
+          <p className="text-[var(--text-secondary)]">
+            To protect existing family records from accidental changes, please sign in before editing or updating a relative’s details.
+          </p>
+          <div className="flex flex-wrap justify-center gap-3 pt-2">
+            <Link
+              to={`/signin?redirect=${encodeURIComponent(returnTo)}`}
+              className="btn-primary px-6 py-3 rounded-xl font-semibold inline-flex items-center gap-2"
+            >
+              <LogIn className="w-4 h-4" />
+              Sign In to Continue
+            </Link>
+            <button
+              type="button"
+              onClick={() => {
+                setDraft((d) => ({ ...d, recordMode: 'new', targetPersonId: '' }));
+                setStep(1);
+              }}
+              className="px-5 py-3 rounded-xl border border-[var(--border-warm)] font-semibold cursor-pointer"
+            >
+              Back
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
                         <button
                           key={cid}
                           type="button"
@@ -1013,7 +1159,7 @@ export function AddDetailsPage() {
                     className="w-full px-3.5 py-2.5 rounded-xl border border-[var(--border-warm)] bg-[var(--bg-canvas)]"
                   >
                     <option value="">Select an existing brother or sister...</option>
-                    {persons.map((p) => (
+                    {relationshipCandidates.siblings.map((p) => (
                       <option key={p.id} value={p.id}>
                         {p.fullName}
                       </option>
@@ -1022,7 +1168,47 @@ export function AddDetailsPage() {
                   <div className="flex flex-wrap gap-1.5 mt-2">
                     {draft.siblingIds.map((sid) => {
                       const p = persons.find((x) => x.id === sid);
-                      return (
+                      if (editRequiresSignIn && (isEditUrlMode || step >= 2)) {
+    const returnTo = `/add-details${
+      searchParams.toString() ? `?${searchParams.toString()}` : ''
+    }`;
+    return (
+      <div className="max-w-xl mx-auto px-4 py-12">
+        <div className="surface-card rounded-3xl p-7 sm:p-9 text-center space-y-5">
+          <div className="w-14 h-14 rounded-2xl bg-[var(--bg-muted)] flex items-center justify-center mx-auto">
+            <Lock className="w-7 h-7 text-[var(--accent-earth)]" />
+          </div>
+          <h1 className="font-serif-heritage text-3xl font-bold">
+            Sign In Required to Edit Records
+          </h1>
+          <p className="text-[var(--text-secondary)]">
+            To protect existing family records from accidental changes, please sign in before editing or updating a relative’s details.
+          </p>
+          <div className="flex flex-wrap justify-center gap-3 pt-2">
+            <Link
+              to={`/signin?redirect=${encodeURIComponent(returnTo)}`}
+              className="btn-primary px-6 py-3 rounded-xl font-semibold inline-flex items-center gap-2"
+            >
+              <LogIn className="w-4 h-4" />
+              Sign In to Continue
+            </Link>
+            <button
+              type="button"
+              onClick={() => {
+                setDraft((d) => ({ ...d, recordMode: 'new', targetPersonId: '' }));
+                setStep(1);
+              }}
+              className="px-5 py-3 rounded-xl border border-[var(--border-warm)] font-semibold cursor-pointer"
+            >
+              Back
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
                         <button
                           key={sid}
                           type="button"

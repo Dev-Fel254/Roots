@@ -1,11 +1,17 @@
 import { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { KeyRound, LogIn, ShieldCheck, Sparkles, UserPlus } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 
 export function SignInPage() {
   const { login, register, accessWithCode, setupAdmin, sampleDataActive } = useAuth();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const redirectParam = searchParams.get('redirect');
+  const safeRedirect =
+    redirectParam && redirectParam.startsWith('/') && !redirectParam.startsWith('//')
+      ? redirectParam
+      : null;
 
   const [tab, setTab] = useState<'signin' | 'code' | 'register' | 'setup'>('signin');
   const [email, setEmail] = useState('');
@@ -23,7 +29,7 @@ export function SignInPage() {
     setLoading(true);
     try {
       const user = await login(email, password);
-      navigate(user.role === 'admin' ? '/admin' : '/tree');
+      navigate(safeRedirect || (user.role === 'admin' ? '/admin' : '/tree'));
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to sign in.');
     } finally {
@@ -37,7 +43,7 @@ export function SignInPage() {
     setLoading(true);
     try {
       await accessWithCode(displayName, accessCode);
-      navigate('/add-details');
+      navigate(safeRedirect || '/add-details');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Invalid family code.');
     } finally {
@@ -56,7 +62,7 @@ export function SignInPage() {
         password,
         inviteOrAccessCode: accessCode,
       });
-      navigate('/tree');
+      navigate(safeRedirect || '/tree');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to register.');
     } finally {
