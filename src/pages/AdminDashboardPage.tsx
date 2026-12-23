@@ -24,6 +24,12 @@ import { useAuth } from '../context/AuthContext';
 import { usePreferences } from '../context/PreferencesContext';
 import { useAutoRefresh } from '../hooks/useAutoRefresh';
 import { apiFetch } from '../lib/api';
+import {
+  getAncestors,
+  getDescendants,
+  getSiblings,
+  getSpouses,
+} from '../lib/relationshipFilters';
 import type { BranchDTO, ConfidenceLevel, PersonDTO, RelationshipRecord } from '../types/family';
 
 interface DashboardData {
@@ -898,11 +904,31 @@ export function AdminDashboardPage() {
                       className="w-full px-3 py-2.5 rounded-xl border border-[var(--border-warm)] bg-[var(--bg-canvas)]"
                     >
                       <option value="">Choose person...</option>
-                      {persons.map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {p.fullName}
-                        </option>
-                      ))}
+                      {persons
+                        .filter((p) => {
+                          if (!linkA) return true;
+                          if (p.id === linkA) return false;
+                          const ancestors = getAncestors(linkA, relationships);
+                          const descendants = getDescendants(linkA, relationships);
+                          const siblings = getSiblings(linkA, relationships);
+                          const spouses = getSpouses(linkA, relationships);
+                          if (linkType === 'spouse') {
+                            return (
+                              !descendants.has(p.id) &&
+                              !ancestors.has(p.id) &&
+                              !siblings.has(p.id)
+                            );
+                          }
+                          if (linkType === 'parent_child') {
+                            return !ancestors.has(p.id) && !spouses.has(p.id) && !siblings.has(p.id);
+                          }
+                          return !ancestors.has(p.id) && !descendants.has(p.id) && !spouses.has(p.id);
+                        })
+                        .map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.fullName}
+                          </option>
+                        ))}
                     </select>
                   </div>
                   <div>
@@ -928,11 +954,31 @@ export function AdminDashboardPage() {
                       className="w-full px-3 py-2.5 rounded-xl border border-[var(--border-warm)] bg-[var(--bg-canvas)]"
                     >
                       <option value="">Choose person...</option>
-                      {persons.map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {p.fullName}
-                        </option>
-                      ))}
+                      {persons
+                        .filter((p) => {
+                          if (!linkA) return true;
+                          if (p.id === linkA) return false;
+                          const ancestors = getAncestors(linkA, relationships);
+                          const descendants = getDescendants(linkA, relationships);
+                          const siblings = getSiblings(linkA, relationships);
+                          const spouses = getSpouses(linkA, relationships);
+                          if (linkType === 'spouse') {
+                            return (
+                              !descendants.has(p.id) &&
+                              !ancestors.has(p.id) &&
+                              !siblings.has(p.id)
+                            );
+                          }
+                          if (linkType === 'parent_child') {
+                            return !ancestors.has(p.id) && !spouses.has(p.id) && !siblings.has(p.id);
+                          }
+                          return !ancestors.has(p.id) && !descendants.has(p.id) && !spouses.has(p.id);
+                        })
+                        .map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.fullName}
+                          </option>
+                        ))}
                     </select>
                   </div>
                   {linkType === 'parent_child' ? (

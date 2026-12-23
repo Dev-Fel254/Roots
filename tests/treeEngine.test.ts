@@ -12,6 +12,7 @@ import {
 import { approveSubmission, insertRelationshipSafe } from '../server/src/services/submissionService.js';
 import { getHydratedFamilySnapshot } from '../server/src/services/familyQueryService.js';
 import { resolveMediaUrl } from '../server/src/services/imageService.js';
+import { getRelationshipCandidates } from '../src/lib/relationshipFilters.js';
 import type { PersonRecord, RelationshipRecord } from '../server/src/types/domain.js';
 import { newId, nowIso } from '../server/src/utils/security.js';
 
@@ -276,6 +277,49 @@ describe('Database Migrations, Approval Workflow & Lineage', () => {
     expect(sqlDump).toContain('CREATE TABLE');
     expect(sqlDump).toContain('Elder Alderwood');
     expect(sqlDump).not.toContain('INSERT INTO "sessions"');
+
+    await db.close();
+  });
+
+  it('excludes children and descendants when selecting a spouse or parent/grandfather', async () => {
+    const db = new SqliteAdapter(':memory:');
+    await runMigrations(db);
+    await seedDemoData(db);
+    const snapshot = await getHydratedFamilySnapshot(db, 'admin');
+
+    // Editing Arthur Alderwood (Gen 2 parent of Thomas & Nora, child of Samuel & Hannah):
+    // Neither his children (Thomas, Nora) nor grandchildren (Elena, Daniel) may appear in Father, Mother, or Spouse
+    const editArthur = getRelationshipCandidates({
+      persons: snapshot.persons,
+      relationships: snapshot.relationships as any,
+      recordMode: 'edit',
+      targetPersonId: 'person_arthur',
+      subjectBirthYear: 1932,
+    });
+    const arthurSpouseIds = new Set(editArthur.spouses.map((p) => p.id));
+    const arthurFatherIds = new Set(editArthur.fathers.map((p) => p.id));
+    expect(arthurSpouseIds.has('person_thomas')).toBe(false);
+    expect(arthurSpouseIds.has('person_nora')).toBe(false);
+    expect(arthurSpouseIds.has('person_elena')).toBe(false);
+    expect(arthurFatherIds.has('person_thomas')).toBe(false);
+    expect(arthurFatherIds.has('person_elena')).toBe(false);
+
+    // Adding a father (grandfather of Elena) above Thomas:
+    // Thomas's children (Elena, Daniel) and Thomas himself must NOT appear in Father or Spouse lists
+    const addGrandfather = getRelationshipCandidates({
+      persons: snapshot.persons,
+      relationships: snapshot.relationships as any,
+      recordMode: 'relative',
+      anchorPersonId: 'person_thomas',
+      anchorRelation: 'father',
+    });
+    const gfFatherIds = new Set(addGrandfather.fathers.map((p) => p.id));
+    const gfSpouseIds = new Set(addGrandfather.spouses.map((p) => p.id));
+    expect(gfFatherIds.has('person_elena')).toBe(false);
+    expect(gfFatherIds.has('person_daniel')).toBe(false);
+    expect(gfFatherIds.has('person_thomas')).toBe(false);
+    expect(gfSpouseIds.has('person_elena')).toBe(false);
+    expect(gfSpouseIds.has('person_daniel')).toBe(false);
 
     await db.close();
   });
