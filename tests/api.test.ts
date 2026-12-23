@@ -103,6 +103,29 @@ describe('End-to-End API & Security Integration', () => {
     expect(anonEdit.status).toBe(401);
     expect(anonEdit.json.code).toBe('AUTH_REQUIRED');
 
+    // 2c. Unauthenticated visitors also cannot add a new relative connected to an existing person
+    const anonRelative = await request('/api/submissions', {
+      method: 'POST',
+      body: JSON.stringify({
+        submissionType: 'new_person',
+        contributorName: 'Anonymous Visitor',
+        familyAccessCode: 'TEST-CODE-2026',
+        payload: {
+          person: { fullName: 'Unverified Relative' },
+          relationships: [
+            {
+              type: 'parent_child',
+              existingPersonId: 'person_samuel',
+              newPersonRole: 'child',
+              parentRole: 'father',
+            },
+          ],
+        },
+      }),
+    });
+    expect(anonRelative.status).toBe(401);
+    expect(anonRelative.json.code).toBe('AUTH_REQUIRED');
+
     const contribLogin = await request('/api/auth/login', {
       method: 'POST',
       body: JSON.stringify({

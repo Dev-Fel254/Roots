@@ -63,6 +63,13 @@ uploadRouter.post(
       const isAdmin = req.user?.role === 'admin';
       const personId =
         typeof req.body?.personId === 'string' && req.body.personId ? req.body.personId : null;
+      if (personId && !req.user) {
+        res.status(401).json({
+          error: 'Please sign in before uploading a photo to an existing family record.',
+          code: 'AUTH_REQUIRED',
+        });
+        return;
+      }
       const caption =
         typeof req.body?.caption === 'string' ? req.body.caption.slice(0, 300) : null;
       const yearTaken = req.body?.yearTaken ? Number(req.body.yearTaken) || null : null;

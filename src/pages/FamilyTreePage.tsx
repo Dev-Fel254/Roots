@@ -19,6 +19,7 @@ import {
   ChevronRight,
   GitBranch,
   List,
+  Lock,
   Maximize2,
   RotateCcw,
   Search,
@@ -28,6 +29,7 @@ import {
 } from 'lucide-react';
 import { ProfilePortrait } from '../components/PersonAvatar';
 import { PersonDetailModal } from '../components/PersonDetailModal';
+import { useAuth } from '../context/AuthContext';
 import { usePreferences } from '../context/PreferencesContext';
 import { useAutoRefresh } from '../hooks/useAutoRefresh';
 import { apiFetch } from '../lib/api';
@@ -293,6 +295,7 @@ function computeTreeLayout(
 }
 
 function FamilyTreeInner() {
+  const { user } = useAuth();
   const { theme, t } = usePreferences();
   const [searchParams, setSearchParams] = useSearchParams();
   const { fitView, setCenter } = useReactFlow();
@@ -550,13 +553,25 @@ function FamilyTreeInner() {
             )}
           </button>
 
-          <Link
-            to="/add-details"
-            className="btn-primary px-4 py-2.5 rounded-xl text-sm font-semibold inline-flex items-center gap-2"
-          >
-            <UserPlus className="w-4 h-4" />
-            Add a Relative
-          </Link>
+          {user ? (
+            user.role !== 'viewer' && (
+              <Link
+                to="/add-details"
+                className="btn-primary px-4 py-2.5 rounded-xl text-sm font-semibold inline-flex items-center gap-2"
+              >
+                <UserPlus className="w-4 h-4" />
+                Add a Relative
+              </Link>
+            )
+          ) : (
+            <Link
+              to={`/signin?redirect=${encodeURIComponent('/add-details')}`}
+              className="btn-primary px-4 py-2.5 rounded-xl text-sm font-semibold inline-flex items-center gap-2"
+            >
+              <Lock className="w-4 h-4" />
+              Sign In to Add Relative
+            </Link>
+          )}
         </div>
       </div>
 

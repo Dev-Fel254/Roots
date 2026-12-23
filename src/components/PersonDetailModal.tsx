@@ -427,37 +427,52 @@ export function PersonDetailModal({
                 {/* Action Footer */}
                 <div className="pt-4 border-t border-[var(--border-warm)] flex flex-wrap gap-3 justify-between items-center">
                   <div className="flex flex-wrap gap-2.5">
-                    <Link
-                      to={`/add-details?mode=relative&anchorId=${person.id}`}
-                      onClick={onClose}
-                      className="btn-primary px-4 py-2.5 rounded-xl text-sm font-semibold inline-flex items-center gap-2"
-                    >
-                      <UserPlus className="w-4 h-4" />
-                      Add a Relative to {person.fullName.split(' ')[0]}
-                    </Link>
-
                     {user ? (
                       user.role !== 'viewer' && (
+                        <>
+                          <Link
+                            to={`/add-details?mode=relative&anchorId=${person.id}`}
+                            onClick={onClose}
+                            className="btn-primary px-4 py-2.5 rounded-xl text-sm font-semibold inline-flex items-center gap-2"
+                          >
+                            <UserPlus className="w-4 h-4" />
+                            Add a Relative to {person.fullName.split(' ')[0]}
+                          </Link>
+
+                          <Link
+                            to={`/add-details?mode=edit&personId=${person.id}`}
+                            onClick={onClose}
+                            className="px-4 py-2.5 rounded-xl text-sm font-semibold border border-[var(--border-warm)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-muted)] inline-flex items-center gap-2"
+                          >
+                            <Edit3 className="w-4 h-4" />
+                            {t('editProfile')}
+                          </Link>
+                        </>
+                      )
+                    ) : (
+                      <>
                         <Link
-                          to={`/add-details?mode=edit&personId=${person.id}`}
+                          to={`/signin?redirect=${encodeURIComponent(
+                            `/add-details?mode=relative&anchorId=${person.id}`
+                          )}`}
+                          onClick={onClose}
+                          className="btn-primary px-4 py-2.5 rounded-xl text-sm font-semibold inline-flex items-center gap-2"
+                        >
+                          <Lock className="w-4 h-4" />
+                          Sign In to Add Relative
+                        </Link>
+
+                        <Link
+                          to={`/signin?redirect=${encodeURIComponent(
+                            `/add-details?mode=edit&personId=${person.id}`
+                          )}`}
                           onClick={onClose}
                           className="px-4 py-2.5 rounded-xl text-sm font-semibold border border-[var(--border-warm)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-muted)] inline-flex items-center gap-2"
                         >
-                          <Edit3 className="w-4 h-4" />
-                          {t('editProfile')}
+                          <Lock className="w-4 h-4 text-[var(--accent-earth)]" />
+                          Sign In to Edit
                         </Link>
-                      )
-                    ) : (
-                      <Link
-                        to={`/signin?redirect=${encodeURIComponent(
-                          `/add-details?mode=edit&personId=${person.id}`
-                        )}`}
-                        onClick={onClose}
-                        className="px-4 py-2.5 rounded-xl text-sm font-semibold border border-[var(--border-warm)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-muted)] inline-flex items-center gap-2"
-                      >
-                        <Lock className="w-4 h-4 text-[var(--accent-earth)]" />
-                        Sign In to Edit
-                      </Link>
+                      </>
                     )}
                   </div>
 

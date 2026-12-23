@@ -229,8 +229,11 @@ export function AddDetailsPage() {
   }, [persons, searchFilter]);
 
   const anchorPerson = persons.find((p) => p.id === draft.anchorPersonId);
-  const isEditUrlMode = searchParams.get('mode') === 'edit';
-  const editRequiresSignIn = !user && (isEditUrlMode || draft.recordMode === 'edit');
+  const urlMode = searchParams.get('mode');
+  const isProtectedUrlMode = urlMode === 'edit' || urlMode === 'relative';
+  const protectedActionRequiresSignIn =
+    !user &&
+    (isProtectedUrlMode || draft.recordMode === 'edit' || draft.recordMode === 'relative');
 
   const relationshipCandidates = useMemo(() => {
     return getRelationshipCandidates({
@@ -627,10 +630,11 @@ export function AddDetailsPage() {
     },
   ];
 
-  if (editRequiresSignIn && (isEditUrlMode || step >= 2)) {
+  if (protectedActionRequiresSignIn && (isProtectedUrlMode || step >= 2)) {
     const returnTo = `/add-details${
       searchParams.toString() ? `?${searchParams.toString()}` : ''
     }`;
+    const isRelativeFlow = urlMode === 'relative' || draft.recordMode === 'relative';
     return (
       <div className="max-w-xl mx-auto px-4 py-12">
         <div className="surface-card rounded-3xl p-7 sm:p-9 text-center space-y-5">
@@ -638,10 +642,14 @@ export function AddDetailsPage() {
             <Lock className="w-7 h-7 text-[var(--accent-earth)]" />
           </div>
           <h1 className="font-serif-heritage text-3xl font-bold">
-            Sign In Required to Edit Records
+            {isRelativeFlow
+              ? 'Sign In Required to Add a Connected Relative'
+              : 'Sign In Required to Edit Records'}
           </h1>
           <p className="text-[var(--text-secondary)]">
-            To protect existing family records from accidental changes, please sign in before editing or updating a relative’s details.
+            {isRelativeFlow
+              ? 'To prevent unauthorized or accidental changes to existing family members on the tree, please sign in before adding a relative connected to someone.'
+              : 'To protect existing family records from accidental changes, please sign in before editing or updating a relative’s details.'}
           </p>
           <div className="flex flex-wrap justify-center gap-3 pt-2">
             <Link
@@ -654,7 +662,12 @@ export function AddDetailsPage() {
             <button
               type="button"
               onClick={() => {
-                setDraft((d) => ({ ...d, recordMode: 'new', targetPersonId: '' }));
+                setDraft((d) => ({
+                  ...d,
+                  recordMode: 'new',
+                  targetPersonId: '',
+                  anchorPersonId: '',
+                }));
                 setStep(1);
               }}
               className="px-5 py-3 rounded-xl border border-[var(--border-warm)] font-semibold cursor-pointer"
@@ -982,251 +995,192 @@ export function AddDetailsPage() {
                 Connect parents, a spouse, brothers/sisters, or children already on our tree. Leave any connection as “Unknown / Not listed yet” if needed.
               </p>
 
-              {draft.recordMode === 'relative' && anchorPerson && (
-                <div className="rounded-2xl bg-[var(--bg-muted)] p-4 border border-[var(--border-warm)] text-sm font-medium">
-                  Primary connection: <strong>{draft.fullName || 'New person'}</strong> will be linked as{' '}
-                  <strong>{anchorPerson.fullName}</strong>’s <strong>{draft.anchorRelation}</strong>.
+              {!user ? (
+                <div className="rounded-2xl border border-[var(--accent-gold)]/60 bg-[var(--bg-canvas)] p-5 space-y-3">
+                  <div className="flex items-center gap-2 font-semibold">
+                    <Lock className="w-5 h-5 text-[var(--accent-earth)]" />
+                    <span>Sign in required to link to existing relatives</span>
+                  </div>
+                  <p className="text-sm text-[var(--text-secondary)]">
+                    To protect the family tree from accidental links, please sign in if you want to connect this profile to existing parents, spouses, siblings, or children. Otherwise, click Continue to submit your own details on their own.
+                  </p>
+                  <Link
+                    to={`/signin?redirect=${encodeURIComponent('/add-details')}`}
+                    className="btn-primary inline-flex items-center gap-2 px-5 py-2.5 rounded-xl font-semibold text-sm"
+                  >
+                    <LogIn className="w-4 h-4" />
+                    Sign In to Link Relatives
+                  </Link>
                 </div>
+              ) : (
+                <>
+                  {draft.recordMode === 'relative' && anchorPerson && (
+                    <div className="rounded-2xl bg-[var(--bg-muted)] p-4 border border-[var(--border-warm)] text-sm font-medium">
+                      Primary connection: <strong>{draft.fullName || 'New person'}</strong> will be linked as{' '}
+                      <strong>{anchorPerson.fullName}</strong>’s <strong>{draft.anchorRelation}</strong>.
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label className="block font-semibold text-sm mb-1.5">Father (optional)</label>
+                      <select
+                        value={draft.fatherId}
+                        onChange={(e) => setDraft({ ...draft, fatherId: e.target.value })}
+                        className="w-full px-3.5 py-2.5 rounded-xl border border-[var(--border-warm)] bg-[var(--bg-canvas)]"
+                      >
+                        <option value="">Unknown or not listed yet</option>
+                        {relationshipCandidates.fathers.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.fullName} {p.birthYear ? `(b. ${p.birthYear})` : ''}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block font-semibold text-sm mb-1.5">Mother (optional)</label>
+                      <select
+                        value={draft.motherId}
+                        onChange={(e) => setDraft({ ...draft, motherId: e.target.value })}
+                        className="w-full px-3.5 py-2.5 rounded-xl border border-[var(--border-warm)] bg-[var(--bg-canvas)]"
+                      >
+                        <option value="">Unknown or not listed yet</option>
+                        {relationshipCandidates.mothers.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.fullName} {p.birthYear ? `(b. ${p.birthYear})` : ''}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block font-semibold text-sm mb-1.5">
+                        Spouse / Partner (optional)
+                      </label>
+                      <select
+                        value={draft.spouseId}
+                        onChange={(e) => setDraft({ ...draft, spouseId: e.target.value })}
+                        className="w-full px-3.5 py-2.5 rounded-xl border border-[var(--border-warm)] bg-[var(--bg-canvas)]"
+                      >
+                        <option value="">None / Not listed yet</option>
+                        {relationshipCandidates.spouses.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.fullName}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block font-semibold text-sm mb-1.5">
+                        Family Branch (optional)
+                      </label>
+                      <select
+                        value={draft.branchId}
+                        onChange={(e) => setDraft({ ...draft, branchId: e.target.value })}
+                        className="w-full px-3.5 py-2.5 rounded-xl border border-[var(--border-warm)] bg-[var(--bg-canvas)]"
+                      >
+                        <option value="">Not sure / Choose later</option>
+                        {branches.map((b) => (
+                          <option key={b.id} value={b.id}>
+                            {b.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label className="block font-semibold text-sm mb-1.5">
+                        Add a Child Below Them (optional)
+                      </label>
+                      <select
+                        value=""
+                        onChange={(e) => {
+                          if (e.target.value && !draft.childIds.includes(e.target.value)) {
+                            setDraft({ ...draft, childIds: [...draft.childIds, e.target.value] });
+                          }
+                        }}
+                        className="w-full px-3.5 py-2.5 rounded-xl border border-[var(--border-warm)] bg-[var(--bg-canvas)]"
+                      >
+                        <option value="">Select an existing person who is their child...</option>
+                        {relationshipCandidates.children.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.fullName}
+                          </option>
+                        ))}
+                      </select>
+                      <div className="flex flex-wrap gap-1.5 mt-2">
+                        {draft.childIds.map((cid) => {
+                          const p = persons.find((x) => x.id === cid);
+                          return (
+                            <button
+                              key={cid}
+                              type="button"
+                              onClick={() =>
+                                setDraft({
+                                  ...draft,
+                                  childIds: draft.childIds.filter((id) => id !== cid),
+                                })
+                              }
+                              className="text-xs px-2.5 py-1 rounded-full bg-[var(--bg-muted)] border border-[var(--border-warm)]"
+                            >
+                              {p?.fullName} ×
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block font-semibold text-sm mb-1.5">
+                        Identify Brothers or Sisters (optional)
+                      </label>
+                      <select
+                        value=""
+                        onChange={(e) => {
+                          if (e.target.value && !draft.siblingIds.includes(e.target.value)) {
+                            setDraft({
+                              ...draft,
+                              siblingIds: [...draft.siblingIds, e.target.value],
+                            });
+                          }
+                        }}
+                        className="w-full px-3.5 py-2.5 rounded-xl border border-[var(--border-warm)] bg-[var(--bg-canvas)]"
+                      >
+                        <option value="">Select an existing brother or sister...</option>
+                        {relationshipCandidates.siblings.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.fullName}
+                          </option>
+                        ))}
+                      </select>
+                      <div className="flex flex-wrap gap-1.5 mt-2">
+                        {draft.siblingIds.map((sid) => {
+                          const p = persons.find((x) => x.id === sid);
+                          return (
+                            <button
+                              key={sid}
+                              type="button"
+                              onClick={() =>
+                                setDraft({
+                                  ...draft,
+                                  siblingIds: draft.siblingIds.filter((id) => id !== sid),
+                                })
+                              }
+                              className="text-xs px-2.5 py-1 rounded-full bg-[var(--bg-muted)] border border-[var(--border-warm)]"
+                            >
+                              {p?.fullName} ×
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+                </>
               )}
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="block font-semibold text-sm mb-1.5">Father (optional)</label>
-                  <select
-                    value={draft.fatherId}
-                    onChange={(e) => setDraft({ ...draft, fatherId: e.target.value })}
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-[var(--border-warm)] bg-[var(--bg-canvas)]"
-                  >
-                    <option value="">Unknown or not listed yet</option>
-                    {relationshipCandidates.fathers.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.fullName} {p.birthYear ? `(b. ${p.birthYear})` : ''}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block font-semibold text-sm mb-1.5">Mother (optional)</label>
-                  <select
-                    value={draft.motherId}
-                    onChange={(e) => setDraft({ ...draft, motherId: e.target.value })}
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-[var(--border-warm)] bg-[var(--bg-canvas)]"
-                  >
-                    <option value="">Unknown or not listed yet</option>
-                    {relationshipCandidates.mothers.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.fullName} {p.birthYear ? `(b. ${p.birthYear})` : ''}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block font-semibold text-sm mb-1.5">
-                    Spouse / Partner (optional)
-                  </label>
-                  <select
-                    value={draft.spouseId}
-                    onChange={(e) => setDraft({ ...draft, spouseId: e.target.value })}
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-[var(--border-warm)] bg-[var(--bg-canvas)]"
-                  >
-                    <option value="">None / Not listed yet</option>
-                    {relationshipCandidates.spouses.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.fullName}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block font-semibold text-sm mb-1.5">
-                    Family Branch (optional)
-                  </label>
-                  <select
-                    value={draft.branchId}
-                    onChange={(e) => setDraft({ ...draft, branchId: e.target.value })}
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-[var(--border-warm)] bg-[var(--bg-canvas)]"
-                  >
-                    <option value="">Not sure / Choose later</option>
-                    {branches.map((b) => (
-                      <option key={b.id} value={b.id}>
-                        {b.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="block font-semibold text-sm mb-1.5">
-                    Add a Child Below Them (optional)
-                  </label>
-                  <select
-                    value=""
-                    onChange={(e) => {
-                      if (e.target.value && !draft.childIds.includes(e.target.value)) {
-                        setDraft({ ...draft, childIds: [...draft.childIds, e.target.value] });
-                      }
-                    }}
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-[var(--border-warm)] bg-[var(--bg-canvas)]"
-                  >
-                    <option value="">Select an existing person who is their child...</option>
-                    {relationshipCandidates.children.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.fullName}
-                      </option>
-                    ))}
-                  </select>
-                  <div className="flex flex-wrap gap-1.5 mt-2">
-                    {draft.childIds.map((cid) => {
-                      const p = persons.find((x) => x.id === cid);
-                      if (editRequiresSignIn && (isEditUrlMode || step >= 2)) {
-    const returnTo = `/add-details${
-      searchParams.toString() ? `?${searchParams.toString()}` : ''
-    }`;
-    return (
-      <div className="max-w-xl mx-auto px-4 py-12">
-        <div className="surface-card rounded-3xl p-7 sm:p-9 text-center space-y-5">
-          <div className="w-14 h-14 rounded-2xl bg-[var(--bg-muted)] flex items-center justify-center mx-auto">
-            <Lock className="w-7 h-7 text-[var(--accent-earth)]" />
-          </div>
-          <h1 className="font-serif-heritage text-3xl font-bold">
-            Sign In Required to Edit Records
-          </h1>
-          <p className="text-[var(--text-secondary)]">
-            To protect existing family records from accidental changes, please sign in before editing or updating a relative’s details.
-          </p>
-          <div className="flex flex-wrap justify-center gap-3 pt-2">
-            <Link
-              to={`/signin?redirect=${encodeURIComponent(returnTo)}`}
-              className="btn-primary px-6 py-3 rounded-xl font-semibold inline-flex items-center gap-2"
-            >
-              <LogIn className="w-4 h-4" />
-              Sign In to Continue
-            </Link>
-            <button
-              type="button"
-              onClick={() => {
-                setDraft((d) => ({ ...d, recordMode: 'new', targetPersonId: '' }));
-                setStep(1);
-              }}
-              className="px-5 py-3 rounded-xl border border-[var(--border-warm)] font-semibold cursor-pointer"
-            >
-              Back
-            </button>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  return (
-                        <button
-                          key={cid}
-                          type="button"
-                          onClick={() =>
-                            setDraft({
-                              ...draft,
-                              childIds: draft.childIds.filter((id) => id !== cid),
-                            })
-                          }
-                          className="text-xs px-2.5 py-1 rounded-full bg-[var(--bg-muted)] border border-[var(--border-warm)]"
-                        >
-                          {p?.fullName} ×
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block font-semibold text-sm mb-1.5">
-                    Identify Brothers or Sisters (optional)
-                  </label>
-                  <select
-                    value=""
-                    onChange={(e) => {
-                      if (e.target.value && !draft.siblingIds.includes(e.target.value)) {
-                        setDraft({
-                          ...draft,
-                          siblingIds: [...draft.siblingIds, e.target.value],
-                        });
-                      }
-                    }}
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-[var(--border-warm)] bg-[var(--bg-canvas)]"
-                  >
-                    <option value="">Select an existing brother or sister...</option>
-                    {relationshipCandidates.siblings.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.fullName}
-                      </option>
-                    ))}
-                  </select>
-                  <div className="flex flex-wrap gap-1.5 mt-2">
-                    {draft.siblingIds.map((sid) => {
-                      const p = persons.find((x) => x.id === sid);
-                      if (editRequiresSignIn && (isEditUrlMode || step >= 2)) {
-    const returnTo = `/add-details${
-      searchParams.toString() ? `?${searchParams.toString()}` : ''
-    }`;
-    return (
-      <div className="max-w-xl mx-auto px-4 py-12">
-        <div className="surface-card rounded-3xl p-7 sm:p-9 text-center space-y-5">
-          <div className="w-14 h-14 rounded-2xl bg-[var(--bg-muted)] flex items-center justify-center mx-auto">
-            <Lock className="w-7 h-7 text-[var(--accent-earth)]" />
-          </div>
-          <h1 className="font-serif-heritage text-3xl font-bold">
-            Sign In Required to Edit Records
-          </h1>
-          <p className="text-[var(--text-secondary)]">
-            To protect existing family records from accidental changes, please sign in before editing or updating a relative’s details.
-          </p>
-          <div className="flex flex-wrap justify-center gap-3 pt-2">
-            <Link
-              to={`/signin?redirect=${encodeURIComponent(returnTo)}`}
-              className="btn-primary px-6 py-3 rounded-xl font-semibold inline-flex items-center gap-2"
-            >
-              <LogIn className="w-4 h-4" />
-              Sign In to Continue
-            </Link>
-            <button
-              type="button"
-              onClick={() => {
-                setDraft((d) => ({ ...d, recordMode: 'new', targetPersonId: '' }));
-                setStep(1);
-              }}
-              className="px-5 py-3 rounded-xl border border-[var(--border-warm)] font-semibold cursor-pointer"
-            >
-              Back
-            </button>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  return (
-                        <button
-                          key={sid}
-                          type="button"
-                          onClick={() =>
-                            setDraft({
-                              ...draft,
-                              siblingIds: draft.siblingIds.filter((id) => id !== sid),
-                            })
-                          }
-                          className="text-xs px-2.5 py-1 rounded-full bg-[var(--bg-muted)] border border-[var(--border-warm)]"
-                        >
-                          {p?.fullName} ×
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              </div>
 
               <div className="flex justify-between pt-2">
                 <button

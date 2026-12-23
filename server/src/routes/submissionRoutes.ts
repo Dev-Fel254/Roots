@@ -102,15 +102,21 @@ submissionRouter.post(
     const db = getDb();
     const settings = await getAppSettingsMap(db);
     const data = parsed.data;
+    const targetPersonId = data.targetPersonId || data.payload.targetPersonId || null;
+    const hasExistingRelationships =
+      Array.isArray(data.payload.relationships) && data.payload.relationships.length > 0;
 
-    const requiresSignInForEdit =
+    const requiresSignIn =
       data.submissionType === 'edit_person' ||
       data.submissionType === 'add_relationship' ||
-      data.submissionType === 'upload_photo';
+      data.submissionType === 'upload_photo' ||
+      Boolean(targetPersonId) ||
+      hasExistingRelationships;
 
-    if (requiresSignInForEdit && !req.user) {
+    if (requiresSignIn && !req.user) {
       res.status(401).json({
-        error: 'Please sign in before editing or updating an existing family record.',
+        error:
+          'Please sign in before editing a record or adding a relative connected to someone on the family tree.',
         code: 'AUTH_REQUIRED',
       });
       return;
@@ -133,7 +139,6 @@ submissionRouter.post(
 
     const ts = nowIso();
     const subId = newId('sub');
-    const targetPersonId = data.targetPersonId || data.payload.targetPersonId || null;
 
     let diffs: Array<{ fieldName: string; oldValue: string | null; newValue: string | null }> = [];
     if (data.submissionType === 'edit_person' && targetPersonId && data.payload.person) {
