@@ -16,6 +16,11 @@ import {
   Users,
 } from 'lucide-react';
 import { AvatarCustomizer } from '../components/AvatarCustomizer';
+import {
+  InteractiveTutorialModal,
+  TutorialLaunchBanner,
+  type TutorialTrack,
+} from '../components/InteractiveTutorials';
 import { MiniPhotoEditor } from '../components/MiniPhotoEditor';
 import { DEFAULT_AVATAR_CONFIG, ProfilePortrait } from '../components/PersonAvatar';
 import { useAuth } from '../context/AuthContext';
@@ -150,6 +155,8 @@ export function AddDetailsPage() {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [submittedId, setSubmittedId] = useState<string | null>(null);
+  const [tutorialOpen, setTutorialOpen] = useState(false);
+  const [tutorialTrack, setTutorialTrack] = useState<TutorialTrack>('personal');
 
   const [draft, setDraft] = useState<DraftState>(() => {
     try {
@@ -749,6 +756,28 @@ export function AddDetailsPage() {
 
   return (
     <div className="max-w-3xl mx-auto px-4 py-8 space-y-6">
+      <TutorialLaunchBanner
+        track={
+          draft.branchId || user?.branchMemberships?.length
+            ? 'cousins'
+            : 'personal'
+        }
+        label={
+          draft.branchId || user?.branchMemberships?.length
+            ? 'Adding extended-family relatives for your branch?'
+            : 'First time updating or adding family details?'
+        }
+        onOpen={(trk) => {
+          setTutorialTrack(trk);
+          setTutorialOpen(true);
+        }}
+      />
+      <InteractiveTutorialModal
+        open={tutorialOpen}
+        onClose={() => setTutorialOpen(false)}
+        defaultTrack={tutorialTrack}
+      />
+
       {/* Progress Header */}
       <div className="space-y-3">
         <div className="flex items-center justify-between text-sm font-semibold text-[var(--text-secondary)]">

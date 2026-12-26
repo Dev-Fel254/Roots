@@ -1,9 +1,16 @@
-import { Link } from 'react-router-dom';
-import { BookOpen, Camera, HelpCircle, Search, Trees, UserPlus } from 'lucide-react';
+import { Link, useSearchParams } from 'react-router-dom';
+import { BookOpen, Camera, HelpCircle, PlayCircle, Search, Trees, UserPlus } from 'lucide-react';
+import {
+  InteractiveTutorialExperience,
+  type TutorialTrack,
+} from '../components/InteractiveTutorials';
 import { usePreferences } from '../context/PreferencesContext';
 
 export function HelpPage() {
   const { easyMode, toggleEasyMode, increaseTextSize, decreaseTextSize } = usePreferences();
+  const [searchParams] = useSearchParams();
+  const tourParam = searchParams.get('tour');
+  const defaultTrack: TutorialTrack = tourParam === 'personal' ? 'personal' : 'cousins';
 
   const steps = [
     {
@@ -81,6 +88,19 @@ export function HelpPage() {
             Make Text Smaller (A-)
           </button>
         </div>
+      </div>
+
+      <div className="surface-card rounded-3xl p-6 sm:p-8 space-y-4">
+        <div className="flex items-center gap-2.5">
+          <PlayCircle className="w-7 h-7 text-[var(--accent-gold)]" />
+          <h2 className="font-serif-heritage text-2xl sm:text-3xl font-bold">
+            Interactive Guided Walkthroughs
+          </h2>
+        </div>
+        <p className="text-sm sm:text-base text-[var(--text-secondary)]">
+          Choose the guide that matches what you want to do—follow the animated arrows step by step.
+        </p>
+        <InteractiveTutorialExperience defaultTrack={defaultTrack} />
       </div>
 
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">

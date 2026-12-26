@@ -6,10 +6,12 @@ import {
   CheckCircle2,
   GitBranch,
   Home,
+  PlayCircle,
   ShieldCheck,
   UserPlus,
   Users,
 } from 'lucide-react';
+import { InteractiveTutorialModal } from '../components/InteractiveTutorials';
 import { useAuth } from '../context/AuthContext';
 import { apiFetch } from '../lib/api';
 
@@ -43,6 +45,7 @@ export function InviteAcceptPage() {
   const [password, setPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [showTutorial, setShowTutorial] = useState(false);
 
   useEffect(() => {
     setLoading(true);
@@ -225,6 +228,14 @@ export function InviteAcceptPage() {
                 Open Branch Coordinator Hub
               </Link>
             )}
+            <button
+              type="button"
+              onClick={() => setShowTutorial(true)}
+              className="px-5 py-2.5 rounded-xl border border-[var(--accent-gold)] bg-[#C59B43]/15 font-semibold text-sm inline-flex items-center gap-2 cursor-pointer"
+            >
+              <PlayCircle className="w-4 h-4 text-[var(--accent-gold)]" />
+              See 1-Minute Cousin Walkthrough
+            </button>
             <Link
               to="/tree"
               className="px-5 py-2.5 rounded-xl border border-[var(--border-warm)] font-semibold text-sm inline-flex items-center gap-2"
@@ -234,6 +245,12 @@ export function InviteAcceptPage() {
             </Link>
           </div>
         </div>
+
+        <InteractiveTutorialModal
+          open={showTutorial}
+          onClose={() => setShowTutorial(false)}
+          defaultTrack="cousins"
+        />
       </div>
     );
   }

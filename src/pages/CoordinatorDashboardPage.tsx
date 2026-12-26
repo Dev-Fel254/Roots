@@ -15,6 +15,10 @@ import {
   UserPlus,
   XCircle,
 } from 'lucide-react';
+import {
+  InteractiveTutorialModal,
+  TutorialLaunchBanner,
+} from '../components/InteractiveTutorials';
 import { useAuth } from '../context/AuthContext';
 import { useAutoRefresh } from '../hooks/useAutoRefresh';
 import { apiFetch } from '../lib/api';
@@ -82,6 +86,7 @@ export function CoordinatorDashboardPage() {
   const [invLabel, setInvLabel] = useState('');
   const [invEmail, setInvEmail] = useState('');
   const [createdInviteUrl, setCreatedInviteUrl] = useState<string | null>(null);
+  const [tutorialOpen, setTutorialOpen] = useState(false);
 
   const loadData = useCallback(async (silent = false) => {
     if (!silent) {
@@ -229,6 +234,11 @@ export function CoordinatorDashboardPage() {
           {banner}
         </div>
       )}
+      <TutorialLaunchBanner
+        track="cousins"
+        label="Need a quick refresher on adding parents, households & avoiding duplicates?"
+        onOpen={() => setTutorialOpen(true)}
+      />
       {error && (
         <div className="rounded-2xl border border-red-400 bg-red-50 dark:bg-red-950/50 p-4 text-sm text-red-700 dark:text-red-200">
           {error}
@@ -556,6 +566,12 @@ export function CoordinatorDashboardPage() {
           )}
         </>
       )}
+
+      <InteractiveTutorialModal
+        open={tutorialOpen}
+        onClose={() => setTutorialOpen(false)}
+        defaultTrack="cousins"
+      />
     </div>
   );
 }
