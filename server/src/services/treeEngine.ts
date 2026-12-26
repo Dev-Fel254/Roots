@@ -223,15 +223,23 @@ export function computeGenerations(
   return levels;
 }
 
+export interface HouseholdLookup {
+  id: string;
+  name: string;
+}
+
 export function mapPersonToDTO(
   record: PersonRecord,
   generation: number,
   photoLookup: Map<string, PhotoPathLookup>,
   branchLookup: Map<string, BranchLookup>,
-  viewerRole: UserRole | 'guest'
+  viewerRole: UserRole | 'guest',
+  householdLookup?: Map<string, HouseholdLookup>
 ): PersonDTO {
   const photo = record.photo_id ? photoLookup.get(record.photo_id) : undefined;
   const branch = record.branch_id ? branchLookup.get(record.branch_id) : undefined;
+  const household =
+    record.household_id && householdLookup ? householdLookup.get(record.household_id) : undefined;
   const isLiving = Boolean(record.is_living);
 
   // Privacy protection for living relatives viewed by non-admins
@@ -274,9 +282,12 @@ export function mapPersonToDTO(
     photoUrl: photo ? resolveMediaUrl(photo.profile_path) : null,
     thumbUrl: photo ? resolveMediaUrl(photo.thumb_path) : null,
     avatarConfig: parseAvatarConfig(record.avatar_config, record.gender),
+    familyId: record.family_id || 'family_default',
     branchId: record.branch_id,
     branchName: branch?.name || null,
     branchColor: branch?.color || null,
+    householdId: record.household_id || null,
+    householdName: household?.name || null,
     confidenceLevel: record.confidence_level,
     confidenceSource: record.confidence_source,
     visibility: record.visibility,

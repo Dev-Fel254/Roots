@@ -9,6 +9,7 @@ import {
 } from '../db/database.js';
 import { seedDemoData } from '../db/seed.js';
 import { requireRole } from '../middleware/auth.js';
+import { findPotentialDuplicates } from '../services/duplicateService.js';
 import { getHydratedFamilySnapshot } from '../services/familyQueryService.js';
 import { resolveMediaUrl } from '../services/imageService.js';
 import {
@@ -18,7 +19,7 @@ import {
 } from '../services/submissionService.js';
 import type { PersonRecord } from '../types/domain.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
-import { generateInviteCode, newId, nowIso } from '../utils/security.js';
+import { generateToken, hashToken, newId, nowIso } from '../utils/security.js';
 
 export const adminRouter = Router();
 
@@ -26,19 +27,39 @@ adminRouter.use(requireRole('admin'));
 
 adminRouter.get(
   '/dashboard',
-  asyncHandler(async (_req, res) => {
+  asyncHandler(async (req, res) => {
     const db = getDb();
-    const [snapshot, statusCounts, recentActivity, users, invitations] = await Promise.all([
-      getHydratedFamilySnapshot(db, 'admin'),
-      db.query<{ status: string; cnt: number | string }>(
-        'SELECT status, COUNT(*) as cnt FROM submissions GROUP BY status'
-      ),
-      db.query('SELECT * FROM activity_logs ORDER BY created_at DESC LIMIT 20'),
-      db.query(
-        'SELECT id, email, display_name, role, linked_person_id, is_active, created_at FROM users ORDER BY created_at DESC'
-      ),
-      db.query('SELECT * FROM invitations ORDER BY created_at DESC LIMIT 30'),
-    ]);
+    const branchIdFilter = typeof req.query.branchId === 'string' ? req.query.branchId : '';
+    const [snapshot, statusCounts, recentActivity, users, invitations, memberships] =
+      await Promise.all([
+        getHydratedFamilySnapshot(db, 'admin'),
+        db.query<{ status: string; cnt: number | string }>(
+          'SELECT status, COUNT(*) as cnt FROM submissions GROUP BY status'
+        ),
+        db.query<Record<string, unknown>>(
+          'SELECT * FROM activity_logs ORDER BY created_at DESC LIMIT 40'
+        ),
+        db.query<Record<string, unknown>>(
+          'SELECT id, email, display_name, role, family_id, linked_person_id, is_active, created_at FROM users ORDER BY created_at DESC'
+        ),
+        db.query<Record<string, unknown>>(
+          `SELECT i.id, i.code, i.email, i.label, i.role, i.family_id, i.branch_id, i.household_id,
+                  i.can_invite, i.expires_at, i.max_uses, i.uses_count, i.revoked_at, i.accepted_at, i.note, i.created_at,
+                  b.name as branch_name, h.name as household_name
+           FROM invitations i
+           LEFT JOIN family_branches b ON b.id = i.branch_id
+           LEFT JOIN households h ON h.id = i.household_id
+           ORDER BY i.created_at DESC LIMIT 50`
+        ),
+        db.query<Record<string, unknown>>(
+          `SELECT bm.*, u.display_name, u.email, b.name as branch_name, h.name as household_name
+           FROM branch_memberships bm
+           JOIN users u ON u.id = bm.user_id
+           JOIN family_branches b ON b.id = bm.branch_id
+           LEFT JOIN households h ON h.id = bm.household_id
+           ORDER BY b.name ASC, u.display_name ASC`
+        ),
+      ]);
 
     const countsMap: Record<string, number> = {
       pending: 0,
@@ -50,16 +71,28 @@ adminRouter.get(
       countsMap[r.status] = Number(r.cnt);
     }
 
+    const activeContributors = users.filter(
+      (u) => Number(u.is_active) === 1 && u.role !== 'viewer'
+    ).length;
+
+    const filteredActivity = branchIdFilter
+      ? recentActivity.filter((a) => a.branch_id === branchIdFilter)
+      : recentActivity;
+
     res.json({
+      family: snapshot.family,
       stats: {
         ...snapshot.stats,
         pendingSubmissions: countsMap.pending,
         approvedSubmissions: countsMap.approved,
         declinedSubmissions: countsMap.declined,
         clarificationSubmissions: countsMap.clarification_requested,
+        activeContributors,
       },
       branches: snapshot.branches,
-      recentActivity,
+      households: snapshot.households,
+      memberships,
+      recentActivity: filteredActivity.slice(0, 25),
       users,
       invitations,
       settings: snapshot.settings,
@@ -72,17 +105,24 @@ adminRouter.get(
   asyncHandler(async (req, res) => {
     const db = getDb();
     const statusFilter = typeof req.query.status === 'string' ? req.query.status : '';
+    const branchFilter = typeof req.query.branchId === 'string' ? req.query.branchId : '';
 
     const rows = await db.query<Record<string, unknown>>(
-      `SELECT s.*, p.full_name as target_person_name
+      `SELECT s.*, p.full_name as target_person_name, b.name as branch_name, h.name as household_name
        FROM submissions s
        LEFT JOIN persons p ON p.id = s.target_person_id
+       LEFT JOIN family_branches b ON b.id = s.branch_id
+       LEFT JOIN households h ON h.id = s.household_id
        ORDER BY
          CASE s.status WHEN 'pending' THEN 0 WHEN 'clarification_requested' THEN 1 ELSE 2 END,
          s.created_at DESC`
     );
 
-    const filtered = statusFilter ? rows.filter((r) => r.status === statusFilter) : rows;
+    const filtered = rows.filter((r) => {
+      if (statusFilter && r.status !== statusFilter) return false;
+      if (branchFilter && r.branch_id !== branchFilter) return false;
+      return true;
+    });
 
     const enriched = await Promise.all(
       filtered.map(async (sub) => {
@@ -99,6 +139,27 @@ adminRouter.get(
           payload = JSON.parse(String(sub.payload_json || '{}'));
         } catch {
           payload = {};
+        }
+
+        let duplicateCandidates: unknown[] = [];
+        try {
+          if (sub.duplicate_candidates_json) {
+            duplicateCandidates = JSON.parse(String(sub.duplicate_candidates_json));
+          } else if (
+            sub.submission_type === 'new_person' &&
+            sub.status === 'pending' &&
+            (payload.person as Record<string, unknown> | undefined)?.fullName
+          ) {
+            const p = payload.person as Record<string, unknown>;
+            duplicateCandidates = await findPotentialDuplicates(db, {
+              fullName: String(p.fullName),
+              otherNames: p.otherNames ? String(p.otherNames) : null,
+              birthDate: p.birthDate ? String(p.birthDate) : null,
+              birthplace: p.birthplace ? String(p.birthplace) : null,
+            });
+          }
+        } catch {
+          duplicateCandidates = [];
         }
 
         const photoId =
@@ -125,6 +186,7 @@ adminRouter.get(
           changes,
           history,
           photo,
+          duplicateCandidates,
         };
       })
     );
@@ -139,7 +201,17 @@ adminRouter.post(
     try {
       const db = getDb();
       const note = typeof req.body?.note === 'string' ? req.body.note : undefined;
-      const result = await approveSubmission(db, String(req.params.id), req.user!, note);
+      const mergeIntoPersonId =
+        typeof req.body?.mergeIntoPersonId === 'string' && req.body.mergeIntoPersonId
+          ? req.body.mergeIntoPersonId
+          : null;
+      const result = await approveSubmission(
+        db,
+        String(req.params.id),
+        req.user!,
+        note,
+        mergeIntoPersonId
+      );
       res.json({ ok: true, ...result });
     } catch (err) {
       res.status(400).json({
@@ -254,7 +326,7 @@ const directPersonSchema = z.object({
   avatarConfig: z.record(z.unknown()).optional(),
   branchId: z.string().nullable().optional(),
   confidenceLevel: z
-    .enum(['verified', 'documented', 'oral_history', 'unverified', 'unknown'])
+    .enum(['verified', 'documented', 'corroborated', 'oral_history', 'unverified', 'unknown'])
     .default('documented'),
   confidenceSource: z.string().max(300).nullable().optional(),
   visibility: z.enum(['family', 'restricted', 'private']).default('family'),
@@ -523,7 +595,7 @@ const relationshipInputSchema = z.object({
   spouseStatus: z.enum(['married', 'former', 'partner', 'widowed']).optional(),
   notes: z.string().max(400).optional(),
   confidenceLevel: z
-    .enum(['verified', 'documented', 'oral_history', 'unverified', 'unknown'])
+    .enum(['verified', 'documented', 'corroborated', 'oral_history', 'unverified', 'unknown'])
     .optional(),
 });
 
@@ -562,6 +634,8 @@ const branchSchema = z.object({
   description: z.string().max(500).nullable().optional(),
   rootPersonId: z.string().nullable().optional(),
   color: z.string().regex(/^#[0-9A-Fa-f]{6}$/).default('#1B3B2B'),
+  status: z.enum(['active', 'archived', 'disabled']).default('active'),
+  coordinatorUserId: z.string().nullable().optional(),
 });
 
 adminRouter.post(
@@ -575,19 +649,28 @@ adminRouter.post(
     const db = getDb();
     const id = newId('branch');
     const ts = nowIso();
-    await db.execute(
-      `INSERT INTO family_branches (id, name, description, root_person_id, color, is_sample, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, 0, ?, ?)`,
-      [
-        id,
-        parsed.data.name.trim(),
-        parsed.data.description || null,
-        parsed.data.rootPersonId || null,
-        parsed.data.color,
-        ts,
-        ts,
-      ]
-    );
+    await db.transaction(async (tx) => {
+      await tx.execute(
+        `INSERT INTO family_branches (id, family_id, name, description, root_person_id, color, status, coordinator_user_id, is_sample, created_at, updated_at)
+         VALUES (?, 'family_default', ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+        [
+          id,
+          parsed.data.name.trim(),
+          parsed.data.description || null,
+          parsed.data.rootPersonId || null,
+          parsed.data.color,
+          parsed.data.status,
+          parsed.data.coordinatorUserId || null,
+          ts,
+          ts,
+        ]
+      );
+      await tx.execute(
+        `INSERT INTO activity_logs (id, actor_user_id, actor_name, action_type, entity_type, entity_id, summary, family_id, branch_id, created_at)
+         VALUES (?, ?, ?, 'create_branch', 'branch', ?, ?, 'family_default', ?, ?)`,
+        [newId('act'), req.user!.id, req.user!.displayName, id, `Created branch ${parsed.data.name.trim()}.`, id, ts]
+      );
+    });
     res.status(201).json({ id });
   })
 );
@@ -606,13 +689,17 @@ adminRouter.put(
       description: string | null;
       root_person_id: string | null;
       color: string;
+      status: string | null;
+      coordinator_user_id: string | null;
     }>('SELECT * FROM family_branches WHERE id = ?', [req.params.id]);
     if (!existing) {
       res.status(404).json({ error: 'Branch not found.' });
       return;
     }
+    const nextStatus = parsed.data.status || existing.status || 'active';
     await db.execute(
-      `UPDATE family_branches SET name = ?, description = ?, root_person_id = ?, color = ?, updated_at = ?
+      `UPDATE family_branches
+       SET name = ?, description = ?, root_person_id = ?, color = ?, status = ?, coordinator_user_id = ?, updated_at = ?
        WHERE id = ?`,
       [
         parsed.data.name?.trim() || existing.name,
@@ -621,6 +708,10 @@ adminRouter.put(
           ? parsed.data.rootPersonId
           : existing.root_person_id,
         parsed.data.color || existing.color,
+        nextStatus,
+        parsed.data.coordinatorUserId !== undefined
+          ? parsed.data.coordinatorUserId
+          : existing.coordinator_user_id,
         nowIso(),
         req.params.id,
       ]
@@ -641,6 +732,149 @@ adminRouter.delete(
   })
 );
 
+const householdSchema = z.object({
+  branchId: z.string().min(1),
+  name: z.string().min(2).max(120),
+  description: z.string().max(400).nullable().optional(),
+  leadPersonId: z.string().nullable().optional(),
+  status: z.enum(['active', 'archived']).default('active'),
+});
+
+adminRouter.post(
+  '/households',
+  asyncHandler(async (req, res) => {
+    const parsed = householdSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Please provide a branch and household name.' });
+      return;
+    }
+    const db = getDb();
+    const id = newId('hh');
+    const ts = nowIso();
+    await db.execute(
+      `INSERT INTO households (id, family_id, branch_id, name, description, lead_person_id, status, created_by, created_at, updated_at)
+       VALUES (?, 'family_default', ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        id,
+        parsed.data.branchId,
+        parsed.data.name.trim(),
+        parsed.data.description || null,
+        parsed.data.leadPersonId || null,
+        parsed.data.status,
+        req.user!.id,
+        ts,
+        ts,
+      ]
+    );
+    res.status(201).json({ id });
+  })
+);
+
+adminRouter.delete(
+  '/households/:id',
+  asyncHandler(async (req, res) => {
+    const db = getDb();
+    await db.transaction(async (tx) => {
+      await tx.execute('UPDATE persons SET household_id = NULL WHERE household_id = ?', [
+        req.params.id,
+      ]);
+      await tx.execute('DELETE FROM households WHERE id = ?', [req.params.id]);
+    });
+    res.json({ ok: true });
+  })
+);
+
+const membershipSchema = z.object({
+  userId: z.string().min(1),
+  branchId: z.string().min(1),
+  householdId: z.string().nullable().optional(),
+  role: z.enum(['coordinator', 'contributor', 'viewer']).default('contributor'),
+  canInvite: z.boolean().default(false),
+});
+
+adminRouter.post(
+  '/memberships',
+  asyncHandler(async (req, res) => {
+    const parsed = membershipSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Please select a user and branch.' });
+      return;
+    }
+    const db = getDb();
+    const ts = nowIso();
+    const id = newId('bm');
+    const targetUser = await db.queryOne<{ id: string; role: string; display_name: string }>(
+      'SELECT id, role, display_name FROM users WHERE id = ?',
+      [parsed.data.userId]
+    );
+    if (!targetUser) {
+      res.status(404).json({ error: 'User not found.' });
+      return;
+    }
+
+    await db.transaction(async (tx) => {
+      await tx.execute(
+        `INSERT INTO branch_memberships (
+          id, user_id, family_id, branch_id, household_id, role, can_invite, assigned_by, created_at, updated_at
+        ) VALUES (?, ?, 'family_default', ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT (user_id, branch_id) DO UPDATE SET
+          household_id = EXCLUDED.household_id,
+          role = EXCLUDED.role,
+          can_invite = EXCLUDED.can_invite,
+          assigned_by = EXCLUDED.assigned_by,
+          updated_at = EXCLUDED.updated_at`,
+        [
+          id,
+          parsed.data.userId,
+          parsed.data.branchId,
+          parsed.data.householdId || null,
+          parsed.data.role,
+          parsed.data.canInvite ? 1 : 0,
+          req.user!.id,
+          ts,
+          ts,
+        ]
+      );
+
+      if (parsed.data.role === 'coordinator' && targetUser.role !== 'admin') {
+        await tx.execute("UPDATE users SET role = 'coordinator', updated_at = ? WHERE id = ?", [
+          ts,
+          parsed.data.userId,
+        ]);
+        await tx.execute(
+          'UPDATE family_branches SET coordinator_user_id = COALESCE(coordinator_user_id, ?), updated_at = ? WHERE id = ?',
+          [parsed.data.userId, ts, parsed.data.branchId]
+        );
+      }
+
+      await tx.execute(
+        `INSERT INTO activity_logs (id, actor_user_id, actor_name, action_type, entity_type, entity_id, summary, family_id, branch_id, created_at)
+         VALUES (?, ?, ?, 'assign_membership', 'branch_membership', ?, ?, 'family_default', ?, ?)`,
+        [
+          newId('act'),
+          req.user!.id,
+          req.user!.displayName,
+          parsed.data.userId,
+          `Assigned ${targetUser.display_name} as branch ${parsed.data.role}.`,
+          parsed.data.branchId,
+          ts,
+        ]
+      );
+    });
+
+    res.status(201).json({ ok: true });
+  })
+);
+
+adminRouter.delete(
+  '/memberships/:id',
+  asyncHandler(async (req, res) => {
+    const db = getDb();
+    await db.execute('DELETE FROM branch_memberships WHERE id = ?', [req.params.id]);
+    res.json({ ok: true });
+  })
+);
+
 adminRouter.delete(
   '/stories/:id',
   asyncHandler(async (req, res) => {
@@ -650,31 +884,113 @@ adminRouter.delete(
   })
 );
 
+const createInviteSchema = z.object({
+  role: z.enum(['admin', 'coordinator', 'contributor', 'viewer']).default('contributor'),
+  email: z.string().email().nullable().optional().or(z.literal('')),
+  branchId: z.string().nullable().optional(),
+  householdId: z.string().nullable().optional(),
+  canInvite: z.boolean().optional(),
+  expiresInDays: z.number().int().min(1).max(365).default(30),
+  maxUses: z.number().int().min(1).max(100).default(1),
+  label: z.string().max(120).optional(),
+  note: z.string().max(300).optional(),
+});
+
 adminRouter.post(
   '/invitations',
   asyncHandler(async (req, res) => {
-    const role = ['admin', 'contributor', 'viewer'].includes(req.body?.role)
-      ? req.body.role
-      : 'contributor';
-    const email =
-      typeof req.body?.email === 'string' && req.body.email.trim()
-        ? req.body.email.trim()
-        : null;
-    const maxUses = Math.min(Math.max(Number(req.body?.maxUses || 1), 1), 100);
-    const note = typeof req.body?.note === 'string' ? req.body.note.trim() : null;
-    const code = generateInviteCode();
+    const parsed = createInviteSchema.safeParse(req.body || {});
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid invitation parameters.' });
+      return;
+    }
+
+    const d = parsed.data;
+    const rawToken = generateToken(24);
+    const tokenHash = hashToken(rawToken);
     const id = newId('inv');
     const ts = nowIso();
-    const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+    const expiresAt = new Date(Date.now() + d.expiresInDays * 24 * 60 * 60 * 1000).toISOString();
+    const canInvite = d.canInvite ?? d.role === 'coordinator';
+    const label = d.label?.trim() || d.note?.trim() || null;
 
     const db = getDb();
-    await db.execute(
-      `INSERT INTO invitations (id, code, email, role, created_by, used_by, expires_at, max_uses, uses_count, note, created_at)
-       VALUES (?, ?, ?, ?, ?, NULL, ?, ?, 0, ?, ?)`,
-      [id, code, email, role, req.user!.id, expiresAt, maxUses, note, ts]
-    );
+    await db.transaction(async (tx) => {
+      await tx.execute(
+        `INSERT INTO invitations (
+          id, code, token_hash, email, label, role, family_id, branch_id, household_id,
+          can_invite, created_by, used_by, expires_at, max_uses, uses_count,
+          revoked_at, revoked_by, accepted_at, note, created_at
+        ) VALUES (?, NULL, ?, ?, ?, ?, 'family_default', ?, ?, ?, ?, NULL, ?, ?, 0, NULL, NULL, NULL, ?, ?)`,
+        [
+          id,
+          tokenHash,
+          d.email ? d.email.trim().toLowerCase() : null,
+          label,
+          d.role,
+          d.branchId || null,
+          d.householdId || null,
+          canInvite ? 1 : 0,
+          req.user!.id,
+          expiresAt,
+          d.maxUses,
+          label,
+          ts,
+        ]
+      );
 
-    res.status(201).json({ id, code, role, expiresAt, maxUses });
+      await tx.execute(
+        `INSERT INTO activity_logs (id, actor_user_id, actor_name, action_type, entity_type, entity_id, summary, family_id, branch_id, created_at)
+         VALUES (?, ?, ?, 'create_invitation', 'invitation', ?, ?, 'family_default', ?, ?)`,
+        [
+          newId('act'),
+          req.user!.id,
+          req.user!.displayName,
+          id,
+          `Created ${d.role} invitation link${label ? ` (${label})` : ''}.`,
+          d.branchId || null,
+          ts,
+        ]
+      );
+    });
+
+    res.status(201).json({
+      id,
+      invitePath: `/invite/${rawToken}`,
+      role: d.role,
+      branchId: d.branchId || null,
+      expiresAt,
+      maxUses: d.maxUses,
+    });
+  })
+);
+
+adminRouter.post(
+  '/invitations/:id/revoke',
+  asyncHandler(async (req, res) => {
+    const db = getDb();
+    const ts = nowIso();
+    const inv = await db.queryOne<{ id: string; branch_id: string | null }>(
+      'SELECT id, branch_id FROM invitations WHERE id = ?',
+      [req.params.id]
+    );
+    if (!inv) {
+      res.status(404).json({ error: 'Invitation not found.' });
+      return;
+    }
+    await db.transaction(async (tx) => {
+      await tx.execute('UPDATE invitations SET revoked_at = ?, revoked_by = ? WHERE id = ?', [
+        ts,
+        req.user!.id,
+        inv.id,
+      ]);
+      await tx.execute(
+        `INSERT INTO activity_logs (id, actor_user_id, actor_name, action_type, entity_type, entity_id, summary, family_id, branch_id, created_at)
+         VALUES (?, ?, ?, 'revoke_invitation', 'invitation', ?, 'Revoked invitation link.', 'family_default', ?, ?)`,
+        [newId('act'), req.user!.id, req.user!.displayName, inv.id, inv.branch_id, ts]
+      );
+    });
+    res.json({ ok: true });
   })
 );
 
@@ -705,7 +1021,7 @@ adminRouter.patch(
       return;
     }
 
-    const nextRole = ['admin', 'contributor', 'viewer'].includes(req.body?.role)
+    const nextRole = ['admin', 'coordinator', 'contributor', 'viewer'].includes(req.body?.role)
       ? req.body.role
       : existing.role;
     const nextActive =

@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { getDb } from '../db/database.js';
-import { SESSION_COOKIE_NAME, requireAuth } from '../middleware/auth.js';
+import { SESSION_COOKIE_NAME, loadUserBranchMemberships, requireAuth } from '../middleware/auth.js';
 import { authLimiter } from '../middleware/rateLimit.js';
 import { getAppSettingsMap } from '../services/familyQueryService.js';
 import type { PublicUser, UserRecord } from '../types/domain.js';
@@ -17,7 +17,7 @@ import {
 
 export const authRouter = Router();
 
-async function createSessionCookie(
+export async function createSessionCookie(
   res: import('express').Response,
   userId: string
 ): Promise<void> {
@@ -39,6 +39,21 @@ async function createSessionCookie(
     maxAge: 14 * 24 * 60 * 60 * 1000,
     path: '/',
   });
+}
+
+async function toPublicUserWithBranches(u: UserRecord): Promise<PublicUser> {
+  const branchMemberships = await loadUserBranchMemberships(u.id);
+  return {
+    id: u.id,
+    email: u.email,
+    displayName: u.display_name,
+    role: u.role,
+    familyId: u.family_id || 'family_default',
+    linkedPersonId: u.linked_person_id,
+    branchMemberships,
+    isActive: Boolean(u.is_active),
+    createdAt: u.created_at,
+  };
 }
 
 function toPublicUser(u: UserRecord): PublicUser {
@@ -99,7 +114,7 @@ authRouter.post(
     }
 
     await createSessionCookie(res, user.id);
-    res.json({ user: toPublicUser(user) });
+    res.json({ user: await toPublicUserWithBranches(user) });
   })
 );
 
@@ -206,7 +221,7 @@ authRouter.post(
 
     const user = (await db.queryOne<UserRecord>('SELECT * FROM users WHERE id = ?', [userId]))!;
     await createSessionCookie(res, user.id);
-    res.status(201).json({ user: toPublicUser(user) });
+    res.status(201).json({ user: await toPublicUserWithBranches(user) });
   })
 );
 
@@ -273,7 +288,7 @@ authRouter.post(
 
     const user = (await db.queryOne<UserRecord>('SELECT * FROM users WHERE id = ?', [userId]))!;
     await createSessionCookie(res, user.id);
-    res.status(201).json({ user: toPublicUser(user) });
+    res.status(201).json({ user: await toPublicUserWithBranches(user) });
   })
 );
 

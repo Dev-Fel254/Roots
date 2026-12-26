@@ -63,13 +63,22 @@ export async function runMigrations(db: DbAdapter): Promise<string[]> {
   for (const file of files) {
     if (appliedSet.has(file)) continue;
     const sql = fs.readFileSync(path.join(migrationsDir, file), 'utf-8');
-    await db.transaction(async (tx) => {
-      await tx.execScript(sql);
-      await tx.execute(
-        'INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)',
-        [file, new Date().toISOString()]
-      );
-    });
+    if (db instanceof SqliteAdapter) {
+      db.raw.exec('PRAGMA foreign_keys = OFF;');
+    }
+    try {
+      await db.transaction(async (tx) => {
+        await tx.execScript(sql);
+        await tx.execute(
+          'INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)',
+          [file, new Date().toISOString()]
+        );
+      });
+    } finally {
+      if (db instanceof SqliteAdapter) {
+        db.raw.exec('PRAGMA foreign_keys = ON;');
+      }
+    }
     newlyApplied.push(file);
   }
 

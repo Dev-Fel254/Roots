@@ -3,6 +3,7 @@ import { Link, NavLink, useNavigate } from 'react-router-dom';
 import {
   BookOpen,
   Compass,
+  GitBranch,
   HelpCircle,
   Home,
   Info,
@@ -43,6 +44,9 @@ export function Layout({ children }: { children: React.ReactNode }) {
     { to: '/add-details', label: 'Add My Details', icon: UserPlus },
     ...(!easyMode ? [{ to: '/about', label: 'About Us', icon: Info }] : []),
     { to: '/help', label: easyMode ? 'Get Help' : 'Help', icon: HelpCircle },
+    ...(user?.role === 'coordinator'
+      ? [{ to: '/coordinator', label: 'Branch Hub', icon: GitBranch }]
+      : []),
     ...(user?.role === 'admin'
       ? [{ to: '/admin', label: 'Admin', icon: ShieldCheck }]
       : []),
@@ -198,7 +202,13 @@ export function Layout({ children }: { children: React.ReactNode }) {
             {user ? (
               <div className="flex items-center gap-2">
                 <Link
-                  to={user.role === 'admin' ? '/admin' : '/my-submissions'}
+                  to={
+                    user.role === 'admin'
+                      ? '/admin'
+                      : user.role === 'coordinator'
+                        ? '/coordinator'
+                        : '/my-submissions'
+                  }
                   className="px-3 py-1.5 rounded-xl border border-[var(--border-warm)] bg-[var(--bg-canvas)] text-sm font-medium hover:bg-[var(--bg-muted)]"
                 >
                   {user.displayName.split(' ')[0]}

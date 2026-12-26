@@ -1,8 +1,11 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { SqliteAdapter } from '../server/src/db/sqliteAdapter.js';
 import { translatePlaceholders } from '../server/src/db/postgresAdapter.js';
 import { runMigrations, exportSqlDump } from '../server/src/db/database.js';
 import { seedDemoData } from '../server/src/db/seed.js';
+import { findPotentialDuplicates } from '../server/src/services/duplicateService.js';
 import {
   buildRelativesIndex,
   computeGenerations,
@@ -320,6 +323,56 @@ describe('Database Migrations, Approval Workflow & Lineage', () => {
     expect(gfFatherIds.has('person_thomas')).toBe(false);
     expect(gfSpouseIds.has('person_elena')).toBe(false);
     expect(gfSpouseIds.has('person_daniel')).toBe(false);
+
+    await db.close();
+  });
+
+  it('preserves existing records during 001 -> 002 migration and detects duplicate candidates', async () => {
+    const db = new SqliteAdapter(':memory:');
+    const sql001 = fs.readFileSync(
+      path.resolve('server/src/db/migrations/001_initial.sql'),
+      'utf-8'
+    );
+    await db.execScript(`
+      CREATE TABLE IF NOT EXISTS schema_migrations (
+        version TEXT PRIMARY KEY,
+        applied_at TEXT NOT NULL
+      );
+      ${sql001}
+    `);
+    const ts = nowIso();
+    await db.execute(
+      `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`,
+      ['001_initial.sql', ts]
+    );
+    await db.execute(
+      `INSERT INTO users (id, email, password_hash, display_name, role, is_active, created_at, updated_at)
+       VALUES (?, ?, ?, ?, 'admin', 1, ?, ?)`,
+      ['u_existing', 'felix@example.org', 'hash', 'Felix Odhiambo', ts, ts]
+    );
+    await db.execute(
+      `INSERT INTO persons (id, full_name, birth_year, is_living, confidence_level, created_by, created_at, updated_at)
+       VALUES (?, ?, ?, 1, 'documented', 'u_existing', ?, ?)`,
+      ['p_felix', 'Felix Odhiambo', 1999, ts, ts]
+    );
+
+    const applied = await runMigrations(db);
+    expect(applied).toContain('002_extended_family.sql');
+
+    const preservedPerson = await db.queryOne<{ full_name: string; family_id: string }>(
+      'SELECT full_name, family_id FROM persons WHERE id = ?',
+      ['p_felix']
+    );
+    expect(preservedPerson?.full_name).toBe('Felix Odhiambo');
+    expect(preservedPerson?.family_id).toBe('family_default');
+
+    const dups = await findPotentialDuplicates(db, {
+      fullName: 'Felix Odhiambo',
+      birthYear: 1998,
+    });
+    expect(dups.length).toBeGreaterThan(0);
+    expect(dups[0].personId).toBe('p_felix');
+    expect(dups[0].matchLevel).toBe('high');
 
     await db.close();
   });

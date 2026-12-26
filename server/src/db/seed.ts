@@ -62,6 +62,8 @@ export async function seedDemoData(
         DELETE FROM family_stories;
         DELETE FROM relationships;
         DELETE FROM persons;
+        DELETE FROM branch_memberships;
+        DELETE FROM households;
         DELETE FROM family_branches;
         DELETE FROM photographs;
         DELETE FROM activity_logs;

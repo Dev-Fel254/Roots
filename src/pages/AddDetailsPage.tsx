@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
+  AlertTriangle,
   ArrowLeft,
   ArrowRight,
   CheckCircle2,
@@ -24,7 +25,23 @@ import {
   getRelationshipCandidates,
   parseBirthYearFromInput,
 } from '../lib/relationshipFilters';
-import type { AvatarConfig, BranchDTO, PersonDTO, RelationshipRecord } from '../types/family';
+import type {
+  AvatarConfig,
+  BranchDTO,
+  HouseholdDTO,
+  PersonDTO,
+  RelationshipRecord,
+} from '../types/family';
+
+interface DuplicateMatchItem {
+  personId: string;
+  fullName: string;
+  otherNames: string | null;
+  birthYear: number | null;
+  branchName: string | null;
+  matchLevel: 'high' | 'medium';
+  reasons: string[];
+}
 
 type RelationChoice =
   | 'mother'
@@ -52,6 +69,7 @@ interface DraftState {
   occupation: string;
   biography: string;
   branchId: string;
+  householdId: string;
   fatherId: string;
   motherId: string;
   spouseId: string;
@@ -87,6 +105,7 @@ const INITIAL_DRAFT: DraftState = {
   occupation: '',
   biography: '',
   branchId: '',
+  householdId: '',
   fatherId: '',
   motherId: '',
   spouseId: '',
@@ -122,6 +141,8 @@ export function AddDetailsPage() {
   const [persons, setPersons] = useState<PersonDTO[]>([]);
   const [relationships, setRelationships] = useState<RelationshipRecord[]>([]);
   const [branches, setBranches] = useState<BranchDTO[]>([]);
+  const [households, setHouseholds] = useState<HouseholdDTO[]>([]);
+  const [duplicateMatches, setDuplicateMatches] = useState<DuplicateMatchItem[]>([]);
   const [step, setStep] = useState(0);
   const [personSubStep, setPersonSubStep] = useState(0);
   const [searchFilter, setSearchFilter] = useState('');
@@ -140,40 +161,61 @@ export function AddDetailsPage() {
     return INITIAL_DRAFT;
   });
 
-  // Load existing people, relationships & branches for relationship pickers
+  // Load existing people, relationships, branches & households for pickers
   useEffect(() => {
     apiFetch<{
       persons: PersonDTO[];
       relationships: RelationshipRecord[];
       branches: BranchDTO[];
+      households?: HouseholdDTO[];
     }>('/api/family/tree')
       .then((data) => {
         setPersons(data.persons);
         setRelationships(data.relationships || []);
-        setBranches(data.branches);
+        setBranches(data.branches.filter((b) => !b.status || b.status === 'active'));
+        setHouseholds(data.households || []);
       })
       .catch(() => {
         // non-fatal, user can still draft
       });
   }, []);
 
-  // Pre-populate contributor name/email from signed-in user
+  // Pre-populate contributor name/email and default branch/household from signed-in user
   useEffect(() => {
     if (user) {
+      const primaryMembership = user.branchMemberships?.[0];
       setDraft((d) => ({
         ...d,
         contributorName: d.contributorName || user.displayName,
         contributorEmail:
           d.contributorEmail || (user.email.endsWith('.local') ? '' : user.email),
+        branchId: d.branchId || primaryMembership?.branchId || '',
+        householdId: d.householdId || primaryMembership?.householdId || '',
       }));
     }
   }, [user]);
 
-  // Handle URL parameters (?mode=edit&personId=... or ?mode=relative&anchorId=...)
+  // Handle URL parameters (?mode=edit&personId=..., ?mode=relative&anchorId=..., ?branchId=..., ?intent=...)
   useEffect(() => {
     const mode = searchParams.get('mode');
     const personId = searchParams.get('personId');
     const anchorId = searchParams.get('anchorId');
+    const paramBranchId = searchParams.get('branchId');
+    const paramHouseholdId = searchParams.get('householdId');
+    const intent = searchParams.get('intent');
+
+    if (paramBranchId || paramHouseholdId) {
+      setDraft((d) => ({
+        ...d,
+        branchId: paramBranchId || d.branchId,
+        householdId: paramHouseholdId || d.householdId,
+      }));
+    }
+
+    if (intent && !mode) {
+      setStep(2);
+      setPersonSubStep(0);
+    }
 
     if (mode === 'edit' && personId && persons.length > 0) {
       const existing = persons.find((p) => p.id === personId);
@@ -209,6 +251,28 @@ export function AddDetailsPage() {
       setStep(1);
     }
   }, [searchParams, persons]);
+
+  // Live duplicate check while adding a new person
+  useEffect(() => {
+    if (draft.recordMode === 'edit' || draft.fullName.trim().length < 3 || step !== 2) {
+      setDuplicateMatches([]);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      apiFetch<{ matches: DuplicateMatchItem[] }>('/api/family/check-duplicates', {
+        method: 'POST',
+        body: JSON.stringify({
+          fullName: draft.fullName.trim(),
+          otherNames: draft.otherNames.trim() || null,
+          birthDate: draft.birthDate.trim() || null,
+          birthplace: draft.birthplace.trim() || null,
+        }),
+      })
+        .then((res) => setDuplicateMatches(res.matches || []))
+        .catch(() => setDuplicateMatches([]));
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [draft.fullName, draft.otherNames, draft.birthDate, draft.birthplace, draft.recordMode, step]);
 
   // Persist draft automatically so data is never lost
   useEffect(() => {
@@ -384,6 +448,8 @@ export function AddDetailsPage() {
         body: JSON.stringify({
           submissionType: draft.recordMode === 'edit' ? 'edit_person' : 'new_person',
           targetPersonId: draft.recordMode === 'edit' ? draft.targetPersonId : null,
+          branchId: draft.branchId || null,
+          householdId: draft.householdId || null,
           contributorName: draft.contributorName.trim(),
           contributorEmail: draft.contributorEmail.trim() || null,
           contributorRelation: draft.contributorRelation || 'Family Member',
@@ -402,6 +468,7 @@ export function AddDetailsPage() {
               occupation: draft.occupation.trim() || null,
               biography: draft.biography.trim() || null,
               branchId: draft.branchId || null,
+              householdId: draft.householdId || null,
               photoId: draft.photoId,
               avatarConfig: draft.avatarConfig,
               confidenceLevel: 'unverified',
@@ -947,6 +1014,47 @@ export function AddDetailsPage() {
 
               {personSubQuestions[personSubStep].render()}
 
+              {duplicateMatches.length > 0 && draft.recordMode !== 'edit' && (
+                <div className="rounded-2xl border border-amber-400 bg-amber-50 dark:bg-amber-950/35 dark:border-amber-700 p-4 space-y-2.5">
+                  <div className="flex items-center gap-2 font-semibold text-sm text-amber-900 dark:text-amber-200">
+                    <AlertTriangle className="w-4 h-4 shrink-0" />
+                    <span>Is this person already on our family tree?</span>
+                  </div>
+                  <p className="text-xs text-[var(--text-secondary)]">
+                    We found similar existing records. To avoid creating duplicates, please check if you meant one of these relatives:
+                  </p>
+                  <div className="space-y-2">
+                    {duplicateMatches.map((m) => (
+                      <div
+                        key={m.personId}
+                        className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-warm)] text-xs"
+                      >
+                        <div>
+                          <strong className="text-sm">{m.fullName}</strong>
+                          {m.birthYear ? ` (b. ${m.birthYear})` : ''}
+                          {m.branchName ? ` • ${m.branchName}` : ''}
+                          <span className="block text-[var(--text-secondary)]">
+                            {m.reasons.join(' • ')}
+                          </span>
+                        </div>
+                        {user && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const existing = persons.find((x) => x.id === m.personId);
+                              if (existing) selectExistingPersonForCorrection(existing);
+                            }}
+                            className="px-3 py-1.5 rounded-lg bg-[#1B3B2B] text-[#FAF6EE] font-semibold cursor-pointer"
+                          >
+                            Update This Record Instead
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               <div className="flex justify-between pt-3">
                 <button
                   type="button"
@@ -1078,17 +1186,49 @@ export function AddDetailsPage() {
                       </label>
                       <select
                         value={draft.branchId}
-                        onChange={(e) => setDraft({ ...draft, branchId: e.target.value })}
+                        onChange={(e) =>
+                          setDraft({ ...draft, branchId: e.target.value, householdId: '' })
+                        }
                         className="w-full px-3.5 py-2.5 rounded-xl border border-[var(--border-warm)] bg-[var(--bg-canvas)]"
                       >
                         <option value="">Not sure / Choose later</option>
-                        {branches.map((b) => (
-                          <option key={b.id} value={b.id}>
-                            {b.name}
-                          </option>
-                        ))}
+                        {branches
+                          .filter((b) => {
+                            if (!user || user.role === 'admin' || !user.branchMemberships?.length) {
+                              return true;
+                            }
+                            return user.branchMemberships.some((m) => m.branchId === b.id);
+                          })
+                          .map((b) => (
+                            <option key={b.id} value={b.id}>
+                              {b.name}
+                            </option>
+                          ))}
                       </select>
                     </div>
+
+                    {households.filter((h) => !draft.branchId || h.branch_id === draft.branchId)
+                      .length > 0 && (
+                      <div>
+                        <label className="block font-semibold text-sm mb-1.5">
+                          Nuclear Household (optional)
+                        </label>
+                        <select
+                          value={draft.householdId}
+                          onChange={(e) => setDraft({ ...draft, householdId: e.target.value })}
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-[var(--border-warm)] bg-[var(--bg-canvas)]"
+                        >
+                          <option value="">General branch / Not specified</option>
+                          {households
+                            .filter((h) => !draft.branchId || h.branch_id === draft.branchId)
+                            .map((h) => (
+                              <option key={h.id} value={h.id}>
+                                {h.name}
+                              </option>
+                            ))}
+                        </select>
+                      </div>
+                    )}
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">

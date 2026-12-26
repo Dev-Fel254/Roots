@@ -10,7 +10,9 @@ import { seedDemoData } from './db/seed.js';
 import { attachUser } from './middleware/auth.js';
 import { adminRouter } from './routes/adminRoutes.js';
 import { authRouter } from './routes/authRoutes.js';
+import { coordinatorRouter } from './routes/coordinatorRoutes.js';
 import { familyRouter } from './routes/familyRoutes.js';
+import { invitationRouter } from './routes/invitationRoutes.js';
 import { submissionRouter } from './routes/submissionRoutes.js';
 import { uploadRouter } from './routes/uploadRoutes.js';
 import { ensureUploadDirs, isBlobStorageConfigured } from './services/imageService.js';
@@ -96,6 +98,8 @@ export function createApp() {
   });
 
   app.use('/api/auth', authRouter);
+  app.use('/api/invitations', invitationRouter);
+  app.use('/api/coordinator', coordinatorRouter);
   app.use('/api/family', familyRouter);
   app.use('/api/submissions', submissionRouter);
   app.use('/api/uploads', uploadRouter);

@@ -1,8 +1,9 @@
-export type UserRole = 'admin' | 'contributor' | 'viewer';
+export type UserRole = 'admin' | 'coordinator' | 'contributor' | 'viewer';
 
 export type ConfidenceLevel =
   | 'verified'
   | 'documented'
+  | 'corroborated'
   | 'oral_history'
   | 'unverified'
   | 'unknown';
@@ -41,9 +42,12 @@ export interface PersonDTO {
   photoUrl: string | null;
   thumbUrl: string | null;
   avatarConfig: AvatarConfig;
+  familyId?: string | null;
   branchId: string | null;
   branchName: string | null;
   branchColor: string | null;
+  householdId?: string | null;
+  householdName?: string | null;
   confidenceLevel: ConfidenceLevel;
   confidenceSource: string | null;
   visibility: VisibilityLevel;
@@ -69,12 +73,43 @@ export interface RelationshipRecord {
 
 export interface BranchDTO {
   id: string;
+  family_id?: string | null;
   name: string;
   description: string | null;
   root_person_id: string | null;
   color: string;
+  status?: 'active' | 'archived' | 'disabled';
+  coordinator_user_id?: string | null;
   is_sample: number;
   memberCount: number;
+  householdCount?: number;
+  pendingCount?: number;
+}
+
+export interface HouseholdDTO {
+  id: string;
+  family_id: string;
+  branch_id: string | null;
+  branch_name?: string | null;
+  name: string;
+  description: string | null;
+  lead_person_id: string | null;
+  status: 'active' | 'archived';
+  memberCount?: number;
+}
+
+export interface BranchMembershipDTO {
+  id: string;
+  userId: string;
+  familyId: string;
+  branchId: string;
+  branchName: string;
+  branchColor: string;
+  branchStatus: 'active' | 'archived' | 'disabled';
+  householdId: string | null;
+  householdName: string | null;
+  role: 'coordinator' | 'contributor' | 'viewer';
+  canInvite: boolean;
 }
 
 export interface PersonRelatives {
@@ -110,7 +145,9 @@ export interface PublicUser {
   email: string;
   displayName: string;
   role: UserRole;
+  familyId?: string | null;
   linkedPersonId: string | null;
+  branchMemberships?: BranchMembershipDTO[];
   isActive: boolean;
   createdAt: string;
 }

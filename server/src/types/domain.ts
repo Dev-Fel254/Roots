@@ -1,8 +1,9 @@
-export type UserRole = 'admin' | 'contributor' | 'viewer';
+export type UserRole = 'admin' | 'coordinator' | 'contributor' | 'viewer';
 
 export type ConfidenceLevel =
   | 'verified'
   | 'documented'
+  | 'corroborated'
   | 'oral_history'
   | 'unverified'
   | 'unknown';
@@ -76,7 +77,9 @@ export interface PersonRecord {
   biography: string | null;
   photo_id: string | null;
   avatar_config: string;
+  family_id?: string | null;
   branch_id: string | null;
+  household_id?: string | null;
   confidence_level: ConfidenceLevel;
   confidence_source: string | null;
   visibility: VisibilityLevel;
@@ -107,9 +110,12 @@ export interface PersonDTO {
   photoUrl: string | null;
   thumbUrl: string | null;
   avatarConfig: AvatarConfig;
+  familyId?: string | null;
   branchId: string | null;
   branchName: string | null;
   branchColor: string | null;
+  householdId?: string | null;
+  householdName?: string | null;
   confidenceLevel: ConfidenceLevel;
   confidenceSource: string | null;
   visibility: VisibilityLevel;
@@ -137,13 +143,43 @@ export interface RelationshipRecord {
 
 export interface BranchRecord {
   id: string;
+  family_id?: string | null;
   name: string;
   description: string | null;
   root_person_id: string | null;
   color: string;
+  status?: 'active' | 'archived' | 'disabled';
+  coordinator_user_id?: string | null;
   is_sample: number;
   created_at: string;
   updated_at: string;
+}
+
+export interface HouseholdRecord {
+  id: string;
+  family_id: string;
+  branch_id: string | null;
+  name: string;
+  description: string | null;
+  lead_person_id: string | null;
+  status: 'active' | 'archived';
+  created_by: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface BranchMembershipDTO {
+  id: string;
+  userId: string;
+  familyId: string;
+  branchId: string;
+  branchName: string;
+  branchColor: string;
+  branchStatus: 'active' | 'archived' | 'disabled';
+  householdId: string | null;
+  householdName: string | null;
+  role: 'coordinator' | 'contributor' | 'viewer';
+  canInvite: boolean;
 }
 
 export interface StoryRecord {
@@ -171,6 +207,7 @@ export interface UserRecord {
   display_name: string;
   password_hash: string;
   role: UserRole;
+  family_id?: string | null;
   linked_person_id: string | null;
   is_active: number;
   created_at: string;
@@ -182,7 +219,9 @@ export interface PublicUser {
   email: string;
   displayName: string;
   role: UserRole;
+  familyId?: string | null;
   linkedPersonId: string | null;
+  branchMemberships?: BranchMembershipDTO[];
   isActive: boolean;
   createdAt: string;
 }

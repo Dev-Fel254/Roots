@@ -2,11 +2,14 @@ import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   Activity,
+  AlertTriangle,
   Check,
+  Copy,
   Database,
   Download,
   GitBranch,
   HelpCircle,
+  Home,
   KeyRound,
   Plus,
   RefreshCw,
@@ -30,22 +33,56 @@ import {
   getSiblings,
   getSpouses,
 } from '../lib/relationshipFilters';
-import type { BranchDTO, ConfidenceLevel, PersonDTO, RelationshipRecord } from '../types/family';
+import type {
+  BranchDTO,
+  ConfidenceLevel,
+  HouseholdDTO,
+  PersonDTO,
+  RelationshipRecord,
+} from '../types/family';
+
+interface DuplicateCandidate {
+  personId: string;
+  fullName: string;
+  otherNames: string | null;
+  birthYear: number | null;
+  branchName: string | null;
+  matchLevel: 'high' | 'medium';
+  reasons: string[];
+  score: number;
+}
 
 interface DashboardData {
+  family?: { id: string; name: string; slug: string; description?: string | null };
   stats: {
     totalMembers: number;
     totalGenerations: number;
     totalBranches: number;
+    totalHouseholds: number;
     totalStories: number;
     pendingSubmissions: number;
     approvedSubmissions: number;
     declinedSubmissions: number;
+    activeContributors: number;
     sampleDataActive: boolean;
   };
   branches: BranchDTO[];
+  households: HouseholdDTO[];
+  memberships: Array<{
+    id: string;
+    user_id: string;
+    branch_id: string;
+    household_id: string | null;
+    role: 'coordinator' | 'contributor' | 'viewer';
+    can_invite: number;
+    display_name: string;
+    email: string;
+    branch_name: string;
+    household_name: string | null;
+  }>;
   recentActivity: Array<{
     id: string;
+    branch_id?: string | null;
     actor_name: string;
     action_type: string;
     summary: string;
@@ -55,7 +92,7 @@ interface DashboardData {
     id: string;
     email: string;
     display_name: string;
-    role: 'admin' | 'contributor' | 'viewer';
+    role: 'admin' | 'coordinator' | 'contributor' | 'viewer';
     is_active: number;
     created_at: string;
   }>;
@@ -63,9 +100,18 @@ interface DashboardData {
     id: string;
     code: string;
     email: string | null;
+    label: string | null;
     role: string;
+    branch_id: string | null;
+    household_id: string | null;
+    branch_name: string | null;
+    household_name: string | null;
+    can_invite: number;
+    expires_at: string | null;
     uses_count: number;
     max_uses: number;
+    revoked_at: string | null;
+    accepted_at: string | null;
     note: string | null;
     created_at: string;
   }>;
@@ -77,12 +123,16 @@ interface EnrichedSubmission {
   submission_type: string;
   target_person_id: string | null;
   target_person_name: string | null;
+  branch_id?: string | null;
+  branch_name?: string | null;
+  household_name?: string | null;
   contributor_name: string;
   contributor_email: string | null;
   contributor_relation: string | null;
   status: 'pending' | 'approved' | 'declined' | 'clarification_requested';
   admin_note: string | null;
   created_at: string;
+  duplicateCandidates?: DuplicateCandidate[];
   payload: {
     person?: Record<string, unknown>;
     relationships?: Array<{
@@ -109,6 +159,7 @@ export function AdminDashboardPage() {
   const { t } = usePreferences();
 
   const [tab, setTab] = useState<'queue' | 'people' | 'branches' | 'backup'>('queue');
+  const [branchFilter, setBranchFilter] = useState('');
   const [dashboard, setDashboard] = useState<DashboardData | null>(null);
   const [submissions, setSubmissions] = useState<EnrichedSubmission[]>([]);
   const [persons, setPersons] = useState<PersonDTO[]>([]);
@@ -143,11 +194,30 @@ export function AdminDashboardPage() {
   const [linkType, setLinkType] = useState<'parent_child' | 'spouse' | 'sibling'>('parent_child');
   const [linkParentRole, setLinkParentRole] = useState<'father' | 'mother' | 'parent'>('parent');
 
-  // Branch & Invite form state
+  // Branch, Household, Membership & Invite form state
   const [branchName, setBranchName] = useState('');
   const [branchColor, setBranchColor] = useState('#1B3B2B');
-  const [inviteRole, setInviteRole] = useState<'contributor' | 'viewer' | 'admin'>('contributor');
+  const [branchRootPersonId, setBranchRootPersonId] = useState('');
+  const [householdBranchId, setHouseholdBranchId] = useState('');
+  const [householdName, setHouseholdName] = useState('');
+  const [membershipUserId, setMembershipUserId] = useState('');
+  const [membershipBranchId, setMembershipBranchId] = useState('');
+  const [membershipHouseholdId, setMembershipHouseholdId] = useState('');
+  const [membershipRole, setMembershipRole] = useState<'coordinator' | 'contributor' | 'viewer'>(
+    'coordinator'
+  );
+  const [membershipCanInvite, setMembershipCanInvite] = useState(true);
+  const [inviteRole, setInviteRole] = useState<'coordinator' | 'contributor' | 'viewer' | 'admin'>(
+    'coordinator'
+  );
+  const [inviteBranchId, setInviteBranchId] = useState('');
+  const [inviteHouseholdId, setInviteHouseholdId] = useState('');
+  const [inviteLabel, setInviteLabel] = useState('');
   const [inviteNote, setInviteNote] = useState('');
+  const [inviteExpiryDays, setInviteExpiryDays] = useState('14');
+  const [inviteMaxUses, setInviteMaxUses] = useState('1');
+  const [inviteCanInvite, setInviteCanInvite] = useState(true);
+  const [lastCreatedInviteLink, setLastCreatedInviteLink] = useState<string | null>(null);
   const [familyTitleInput, setFamilyTitleInput] = useState('');
   const [accessCodeInput, setAccessCodeInput] = useState('');
 
@@ -157,35 +227,39 @@ export function AdminDashboardPage() {
   );
   const [sqlRows, setSqlRows] = useState<Array<Record<string, unknown>> | null>(null);
 
-  const loadAll = useCallback(async (silent = false) => {
-    if (!silent) {
-      setLoading(true);
-      setError(null);
-    }
-    try {
-      const [dashRes, subRes, treeRes] = await Promise.all([
-        apiFetch<DashboardData>('/api/admin/dashboard'),
-        apiFetch<{ submissions: EnrichedSubmission[] }>('/api/admin/submissions'),
-        apiFetch<{ persons: PersonDTO[]; relationships: RelationshipRecord[] }>('/api/family/tree'),
-      ]);
-      setDashboard(dashRes);
-      setSubmissions(subRes.submissions);
-      setPersons(treeRes.persons);
-      setRelationships(treeRes.relationships);
+  const loadAll = useCallback(
+    async (silent = false) => {
       if (!silent) {
-        setFamilyTitleInput(dashRes.settings.family_title || '');
-        setAccessCodeInput(dashRes.settings.family_access_code || '');
+        setLoading(true);
+        setError(null);
       }
-    } catch (err) {
-      if (!silent) {
-        setError(err instanceof Error ? err.message : 'Unable to load administrator dashboard.');
+      try {
+        const qs = branchFilter ? `?branchId=${encodeURIComponent(branchFilter)}` : '';
+        const [dashRes, subRes, treeRes] = await Promise.all([
+          apiFetch<DashboardData>(`/api/admin/dashboard${qs}`),
+          apiFetch<{ submissions: EnrichedSubmission[] }>(`/api/admin/submissions${qs}`),
+          apiFetch<{ persons: PersonDTO[]; relationships: RelationshipRecord[] }>('/api/family/tree'),
+        ]);
+        setDashboard(dashRes);
+        setSubmissions(subRes.submissions);
+        setPersons(treeRes.persons);
+        setRelationships(treeRes.relationships);
+        if (!silent) {
+          setFamilyTitleInput(dashRes.settings.family_title || '');
+          setAccessCodeInput(dashRes.settings.family_access_code || '');
+        }
+      } catch (err) {
+        if (!silent) {
+          setError(err instanceof Error ? err.message : 'Unable to load administrator dashboard.');
+        }
+      } finally {
+        if (!silent) {
+          setLoading(false);
+        }
       }
-    } finally {
-      if (!silent) {
-        setLoading(false);
-      }
-    }
-  }, []);
+    },
+    [branchFilter]
+  );
 
   useEffect(() => {
     if (user?.role === 'admin') {
@@ -217,18 +291,24 @@ export function AdminDashboardPage() {
 
   const handleReviewAction = async (
     subId: string,
-    action: 'approve' | 'decline' | 'clarify'
+    action: 'approve' | 'decline' | 'clarify',
+    mergeIntoPersonId?: string
   ) => {
     setError(null);
     setBanner(null);
     try {
       await apiFetch(`/api/admin/submissions/${subId}/${action}`, {
         method: 'POST',
-        body: JSON.stringify({ note: reviewNotes[subId] || '' }),
+        body: JSON.stringify({
+          note: reviewNotes[subId] || '',
+          mergeIntoPersonId: mergeIntoPersonId || null,
+        }),
       });
       setBanner(
         action === 'approve'
-          ? 'Submission approved and added to the shared family tree.'
+          ? mergeIntoPersonId
+            ? 'Submission merged cleanly into the existing person record.'
+            : 'Submission approved and added to the shared family tree.'
           : action === 'decline'
             ? 'Submission marked as declined.'
             : 'Clarification request recorded for the contributor.'
@@ -337,23 +417,117 @@ export function AdminDashboardPage() {
   const handleCreateBranch = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!branchName.trim()) return;
-    await apiFetch('/api/admin/branches', {
-      method: 'POST',
-      body: JSON.stringify({ name: branchName, color: branchColor }),
-    });
-    setBranchName('');
-    setBanner('Family branch created.');
-    await loadAll();
+    setError(null);
+    try {
+      await apiFetch('/api/admin/branches', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: branchName.trim(),
+          color: branchColor,
+          rootPersonId: branchRootPersonId || null,
+        }),
+      });
+      setBranchName('');
+      setBranchRootPersonId('');
+      setBanner('Family branch created.');
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to create branch.');
+    }
+  };
+
+  const handleUpdateBranchStatus = async (
+    branch: BranchDTO,
+    status: 'active' | 'archived' | 'disabled'
+  ) => {
+    setError(null);
+    try {
+      await apiFetch(`/api/admin/branches/${branch.id}`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          name: branch.name,
+          description: branch.description,
+          rootPersonId: branch.root_person_id,
+          color: branch.color,
+          status,
+          coordinatorUserId: branch.coordinator_user_id,
+        }),
+      });
+      setBanner(`Branch "${branch.name}" marked as ${status}.`);
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to update branch.');
+    }
+  };
+
+  const handleCreateHousehold = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!householdBranchId || !householdName.trim()) return;
+    setError(null);
+    try {
+      await apiFetch('/api/admin/households', {
+        method: 'POST',
+        body: JSON.stringify({
+          branchId: householdBranchId,
+          name: householdName.trim(),
+        }),
+      });
+      setHouseholdName('');
+      setBanner('Nuclear household added to the branch.');
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to create household.');
+    }
+  };
+
+  const handleSaveMembership = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!membershipUserId || !membershipBranchId) return;
+    setError(null);
+    try {
+      await apiFetch('/api/admin/memberships', {
+        method: 'POST',
+        body: JSON.stringify({
+          userId: membershipUserId,
+          branchId: membershipBranchId,
+          householdId: membershipHouseholdId || null,
+          role: membershipRole,
+          canInvite: membershipCanInvite,
+        }),
+      });
+      setBanner('Branch assignment saved.');
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to assign branch membership.');
+    }
   };
 
   const handleCreateInvite = async () => {
-    const res = await apiFetch<{ code: string }>('/api/admin/invitations', {
-      method: 'POST',
-      body: JSON.stringify({ role: inviteRole, maxUses: 5, note: inviteNote }),
-    });
-    setInviteNote('');
-    setBanner(`Created invitation code: ${res.code}`);
-    await loadAll();
+    setError(null);
+    try {
+      const res = await apiFetch<{ id: string; invitePath: string }>('/api/admin/invitations', {
+        method: 'POST',
+        body: JSON.stringify({
+          role: inviteRole,
+          branchId: inviteBranchId || null,
+          householdId: inviteHouseholdId || null,
+          label: inviteLabel.trim() || null,
+          note: inviteNote.trim() || null,
+          canInvite: inviteRole === 'coordinator' ? inviteCanInvite : false,
+          expiresInDays: Number(inviteExpiryDays) || 14,
+          maxUses: Number(inviteMaxUses) || 1,
+        }),
+      });
+      const fullUrl =
+        typeof window !== 'undefined' ? `${window.location.origin}${res.invitePath}` : res.invitePath;
+      setLastCreatedInviteLink(fullUrl);
+      setInviteLabel('');
+      setInviteNote('');
+      setBanner('Secure branch invitation link generated. Share it directly with your relative.');
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to create invitation.');
+    }
   };
 
   const handleSaveSettings = async (e: React.FormEvent) => {
@@ -438,21 +612,47 @@ export function AdminDashboardPage() {
         </div>
       )}
 
-      {/* Summary Metrics */}
+      {/* Summary Metrics & Branch Filter */}
       {dashboard && (
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
-          {[
-            { label: 'Pending Review', val: dashboard.stats.pendingSubmissions },
-            { label: 'Approved Updates', val: dashboard.stats.approvedSubmissions },
-            { label: 'Declined', val: dashboard.stats.declinedSubmissions },
-            { label: 'Total Relatives', val: dashboard.stats.totalMembers },
-            { label: t('generations'), val: dashboard.stats.totalGenerations },
-          ].map((m) => (
-            <div key={m.label} className="surface-card rounded-2xl p-4">
-              <div className="font-serif-heritage text-3xl font-bold">{m.val}</div>
-              <div className="text-xs text-[var(--text-secondary)] font-semibold">{m.label}</div>
+        <div className="space-y-4">
+          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3">
+            {[
+              { label: 'Branches', val: dashboard.stats.totalBranches },
+              { label: 'Households', val: dashboard.stats.totalHouseholds },
+              { label: 'Approved Relatives', val: dashboard.stats.totalMembers },
+              { label: 'Pending Review', val: dashboard.stats.pendingSubmissions },
+              { label: 'Approved Updates', val: dashboard.stats.approvedSubmissions },
+              { label: 'Active Contributors', val: dashboard.stats.activeContributors },
+              { label: t('generations'), val: dashboard.stats.totalGenerations },
+            ].map((m) => (
+              <div key={m.label} className="surface-card rounded-2xl p-3.5">
+                <div className="font-serif-heritage text-2xl sm:text-3xl font-bold">{m.val}</div>
+                <div className="text-xs text-[var(--text-secondary)] font-semibold">{m.label}</div>
+              </div>
+            ))}
+          </div>
+
+          {dashboard.branches.length > 0 && (
+            <div className="surface-card rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2 text-sm font-semibold">
+                <GitBranch className="w-4 h-4 text-[var(--accent-forest)]" />
+                Filter Queue &amp; Activity by Branch:
+              </div>
+              <select
+                value={branchFilter}
+                onChange={(e) => setBranchFilter(e.target.value)}
+                aria-label="Filter by family branch"
+                className="px-3.5 py-2 rounded-xl border border-[var(--border-warm)] bg-[var(--bg-canvas)] text-sm font-medium min-w-[220px]"
+              >
+                <option value="">All Extended-Family Branches</option>
+                {dashboard.branches.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.name} ({b.memberCount} members, {b.pendingCount ?? 0} pending)
+                  </option>
+                ))}
+              </select>
             </div>
-          ))}
+          )}
         </div>
       )}
 
@@ -515,6 +715,16 @@ export function AdminDashboardPage() {
                           <span className="text-xs px-2.5 py-0.5 rounded-full bg-[var(--bg-muted)] font-semibold">
                             {sub.submission_type.replace('_', ' ')}
                           </span>
+                          {sub.branch_name && (
+                            <span className="text-xs px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-900 font-semibold">
+                              Branch: {sub.branch_name}
+                            </span>
+                          )}
+                          {sub.household_name && (
+                            <span className="text-xs px-2.5 py-0.5 rounded-full bg-[var(--bg-muted)] font-medium">
+                              Household: {sub.household_name}
+                            </span>
+                          )}
                         </div>
                         <h2 className="font-serif-heritage text-2xl font-bold">
                           {String(
@@ -623,6 +833,51 @@ export function AdminDashboardPage() {
                         <p className="text-[var(--text-secondary)] mt-1">
                           {sub.payload.story.content}
                         </p>
+                      </div>
+                    )}
+
+                    {/* Duplicate Detection Candidates */}
+                    {sub.duplicateCandidates && sub.duplicateCandidates.length > 0 && (
+                      <div className="rounded-2xl border-2 border-amber-400 bg-amber-50 dark:bg-amber-950/30 p-4 space-y-2.5">
+                        <div className="flex items-center gap-2 font-bold text-sm text-amber-900 dark:text-amber-200">
+                          <AlertTriangle className="w-4 h-4 shrink-0" />
+                          Possible Duplicate Relative Found ({sub.duplicateCandidates.length})
+                        </div>
+                        <p className="text-xs text-amber-900/90 dark:text-amber-100/90">
+                          Two branches may be documenting the same person. Review carefully before approving as a new profile, or merge directly into the matching record:
+                        </p>
+                        <div className="space-y-2">
+                          {sub.duplicateCandidates.map((cand) => (
+                            <div
+                              key={cand.personId}
+                              className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[var(--bg-surface)] border border-amber-300 dark:border-amber-700 p-3 text-xs"
+                            >
+                              <div>
+                                <p className="font-bold text-sm">
+                                  {cand.fullName}
+                                  {cand.birthYear ? ` (b. ${cand.birthYear})` : ''}
+                                </p>
+                                <p className="text-[var(--text-secondary)]">
+                                  {cand.branchName ? `${cand.branchName} • ` : ''}
+                                  {cand.reasons.join(' • ')}
+                                </p>
+                              </div>
+                              {(sub.status === 'pending' ||
+                                sub.status === 'clarification_requested') &&
+                                sub.submission_type === 'new_person' && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      void handleReviewAction(sub.id, 'approve', cand.personId)
+                                    }
+                                    className="px-3 py-1.5 rounded-lg bg-amber-700 hover:bg-amber-800 text-white font-semibold cursor-pointer"
+                                  >
+                                    Merge Into Existing
+                                  </button>
+                                )}
+                            </div>
+                          ))}
+                        </div>
                       </div>
                     )}
 
@@ -765,6 +1020,7 @@ export function AdminDashboardPage() {
                     >
                       <option value="verified">Verified Record</option>
                       <option value="documented">Documented</option>
+                      <option value="corroborated">Confirmed by Multiple Relatives</option>
                       <option value="oral_history">Oral History</option>
                       <option value="unverified">Unverified</option>
                       <option value="unknown">Unknown / Incomplete</option>
@@ -1175,115 +1431,461 @@ export function AdminDashboardPage() {
                 </button>
               </form>
 
-              {/* Family Branches */}
+              {/* Family Branches & Ancestral Starting Points */}
               <div className="surface-card rounded-3xl p-6 space-y-4">
-                <h2 className="font-serif-heritage text-2xl font-bold">Family Branches</h2>
-                <form onSubmit={handleCreateBranch} className="flex flex-wrap gap-3">
+                <h2 className="font-serif-heritage text-2xl font-bold flex items-center gap-2">
+                  <GitBranch className="w-5 h-5 text-[var(--accent-forest)]" />
+                  Family Branches ({dashboard.branches.length})
+                </h2>
+                <form onSubmit={handleCreateBranch} className="grid grid-cols-1 sm:grid-cols-4 gap-3">
                   <input
                     value={branchName}
                     onChange={(e) => setBranchName(e.target.value)}
-                    placeholder="New branch name (e.g., Maternal Side)"
-                    className="flex-1 min-w-[200px] px-3.5 py-2.5 rounded-xl border border-[var(--border-warm)] bg-[var(--bg-canvas)]"
+                    placeholder="Branch name (e.g., Uncle Otieno's Line)"
+                    className="sm:col-span-2 px-3.5 py-2.5 rounded-xl border border-[var(--border-warm)] bg-[var(--bg-canvas)]"
                   />
-                  <input
-                    type="color"
-                    value={branchColor}
-                    onChange={(e) => setBranchColor(e.target.value)}
-                    aria-label="Branch color"
-                    className="w-12 h-11 rounded-xl border border-[var(--border-warm)] cursor-pointer"
-                  />
-                  <button
-                    type="submit"
-                    className="btn-primary px-5 py-2.5 rounded-xl font-semibold text-sm inline-flex items-center gap-1.5 cursor-pointer"
+                  <select
+                    value={branchRootPersonId}
+                    onChange={(e) => setBranchRootPersonId(e.target.value)}
+                    className="px-3.5 py-2.5 rounded-xl border border-[var(--border-warm)] bg-[var(--bg-canvas)] text-sm"
                   >
-                    <Plus className="w-4 h-4" />
-                    Add Branch
-                  </button>
+                    <option value="">Ancestral starting person (optional)</option>
+                    {persons.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.fullName}
+                      </option>
+                    ))}
+                  </select>
+                  <div className="flex gap-2">
+                    <input
+                      type="color"
+                      value={branchColor}
+                      onChange={(e) => setBranchColor(e.target.value)}
+                      aria-label="Branch color"
+                      className="w-12 h-11 rounded-xl border border-[var(--border-warm)] cursor-pointer shrink-0"
+                    />
+                    <button
+                      type="submit"
+                      className="btn-primary flex-1 px-4 py-2.5 rounded-xl font-semibold text-sm inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <Plus className="w-4 h-4" />
+                      Add Branch
+                    </button>
+                  </div>
                 </form>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   {dashboard.branches.map((b) => (
                     <div
                       key={b.id}
-                      className="flex items-center justify-between p-3 rounded-xl border border-[var(--border-warm)] bg-[var(--bg-canvas)]"
+                      className="flex flex-wrap items-center justify-between gap-2 p-3.5 rounded-xl border border-[var(--border-warm)] bg-[var(--bg-canvas)]"
                     >
                       <div className="flex items-center gap-2.5">
                         <span
-                          className="w-4 h-4 rounded-full"
+                          className="w-4 h-4 rounded-full shrink-0"
                           style={{ backgroundColor: b.color }}
                         />
                         <div>
-                          <p className="font-semibold">{b.name}</p>
+                          <p className="font-semibold">
+                            {b.name}{' '}
+                            <span className="text-xs px-2 py-0.5 rounded-full bg-[var(--bg-muted)] capitalize">
+                              {b.status || 'active'}
+                            </span>
+                          </p>
                           <p className="text-xs text-[var(--text-secondary)]">
-                            {b.memberCount} members
+                            {b.memberCount} members • {b.householdCount ?? 0} households •{' '}
+                            {b.pendingCount ?? 0} pending
+                            {b.coordinator_user_id
+                              ? ` • Coordinator: ${dashboard.users.find((u) => u.id === b.coordinator_user_id)?.display_name || 'Assigned'}`
+                              : ''}
                           </p>
                         </div>
                       </div>
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          await apiFetch(`/api/admin/branches/${b.id}`, { method: 'DELETE' });
-                          await loadAll();
-                        }}
-                        className="text-red-600 p-1.5 cursor-pointer"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
+                      <div className="flex items-center gap-2">
+                        <select
+                          value={b.status || 'active'}
+                          aria-label={`Status for ${b.name}`}
+                          onChange={(e) =>
+                            void handleUpdateBranchStatus(
+                              b,
+                              e.target.value as 'active' | 'archived' | 'disabled'
+                            )
+                          }
+                          className="px-2 py-1 rounded-lg border border-[var(--border-warm)] bg-[var(--bg-surface)] text-xs"
+                        >
+                          <option value="active">Active</option>
+                          <option value="archived">Archived</option>
+                          <option value="disabled">Disabled</option>
+                        </select>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await apiFetch(`/api/admin/branches/${b.id}`, { method: 'DELETE' });
+                            await loadAll();
+                          }}
+                          className="text-red-600 p-1.5 cursor-pointer"
+                          title="Delete branch"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
                     </div>
                   ))}
                 </div>
               </div>
 
-              {/* Invitations & User Management */}
+              {/* Nuclear Households & Branch Coordinator Assignments */}
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                <div className="surface-card rounded-3xl p-6 space-y-4">
+                  <h2 className="font-serif-heritage text-2xl font-bold flex items-center gap-2">
+                    <Home className="w-5 h-5 text-[var(--accent-forest)]" />
+                    Nuclear Households ({dashboard.households.length})
+                  </h2>
+                  <form onSubmit={handleCreateHousehold} className="space-y-2.5">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <select
+                        required
+                        value={householdBranchId}
+                        onChange={(e) => setHouseholdBranchId(e.target.value)}
+                        className="px-3 py-2 rounded-xl border border-[var(--border-warm)] bg-[var(--bg-canvas)] text-sm"
+                      >
+                        <option value="">Choose branch...</option>
+                        {dashboard.branches.map((b) => (
+                          <option key={b.id} value={b.id}>
+                            {b.name}
+                          </option>
+                        ))}
+                      </select>
+                      <input
+                        required
+                        value={householdName}
+                        onChange={(e) => setHouseholdName(e.target.value)}
+                        placeholder="Household name (e.g., Ochieng Household)"
+                        className="px-3 py-2 rounded-xl border border-[var(--border-warm)] bg-[var(--bg-canvas)] text-sm"
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      className="btn-primary px-4 py-2 rounded-xl text-sm font-semibold cursor-pointer"
+                    >
+                      Add Household
+                    </button>
+                  </form>
+                  <div className="space-y-2 text-sm max-h-60 overflow-y-auto">
+                    {dashboard.households.map((h) => (
+                      <div
+                        key={h.id}
+                        className="flex items-center justify-between p-2.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-warm)]"
+                      >
+                        <div>
+                          <p className="font-semibold">{h.name}</p>
+                          <p className="text-xs text-[var(--text-secondary)]">
+                            {h.branch_name || 'Branch'} • {h.memberCount ?? 0} members
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await apiFetch(`/api/admin/households/${h.id}`, { method: 'DELETE' });
+                            await loadAll();
+                          }}
+                          className="text-red-600 p-1 cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    ))}
+                    {dashboard.households.length === 0 && (
+                      <p className="text-xs text-[var(--text-secondary)]">
+                        No households created yet. Create a branch first, then add nuclear households under it.
+                      </p>
+                    )}
+                  </div>
+                </div>
+
+                <div className="surface-card rounded-3xl p-6 space-y-4">
+                  <h2 className="font-serif-heritage text-2xl font-bold flex items-center gap-2">
+                    <Users className="w-5 h-5 text-[var(--accent-gold)]" />
+                    Branch Coordinators &amp; Scoped Access
+                  </h2>
+                  <form onSubmit={handleSaveMembership} className="space-y-2.5">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <select
+                        required
+                        value={membershipUserId}
+                        onChange={(e) => setMembershipUserId(e.target.value)}
+                        className="px-3 py-2 rounded-xl border border-[var(--border-warm)] bg-[var(--bg-canvas)] text-sm"
+                      >
+                        <option value="">Select user...</option>
+                        {dashboard.users.map((u) => (
+                          <option key={u.id} value={u.id}>
+                            {u.display_name} ({u.email})
+                          </option>
+                        ))}
+                      </select>
+                      <select
+                        required
+                        value={membershipBranchId}
+                        onChange={(e) => {
+                          setMembershipBranchId(e.target.value);
+                          setMembershipHouseholdId('');
+                        }}
+                        className="px-3 py-2 rounded-xl border border-[var(--border-warm)] bg-[var(--bg-canvas)] text-sm"
+                      >
+                        <option value="">Assign to branch...</option>
+                        {dashboard.branches.map((b) => (
+                          <option key={b.id} value={b.id}>
+                            {b.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <select
+                        value={membershipRole}
+                        onChange={(e) =>
+                          setMembershipRole(
+                            e.target.value as 'coordinator' | 'contributor' | 'viewer'
+                          )
+                        }
+                        className="px-3 py-2 rounded-xl border border-[var(--border-warm)] bg-[var(--bg-canvas)] text-sm"
+                      >
+                        <option value="coordinator">Branch Coordinator</option>
+                        <option value="contributor">Contributor</option>
+                        <option value="viewer">Viewer</option>
+                      </select>
+                      <select
+                        value={membershipHouseholdId}
+                        onChange={(e) => setMembershipHouseholdId(e.target.value)}
+                        className="px-3 py-2 rounded-xl border border-[var(--border-warm)] bg-[var(--bg-canvas)] text-sm"
+                      >
+                        <option value="">Whole branch (optional household)</option>
+                        {dashboard.households
+                          .filter((h) => !membershipBranchId || h.branch_id === membershipBranchId)
+                          .map((h) => (
+                            <option key={h.id} value={h.id}>
+                              {h.name}
+                            </option>
+                          ))}
+                      </select>
+                    </div>
+                    <label className="flex items-center gap-2 text-xs font-medium cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={membershipCanInvite}
+                        onChange={(e) => setMembershipCanInvite(e.target.checked)}
+                      />
+                      Allow this coordinator to invite household contributors
+                    </label>
+                    <button
+                      type="submit"
+                      className="btn-primary px-4 py-2 rounded-xl text-sm font-semibold cursor-pointer"
+                    >
+                      Assign Branch Access
+                    </button>
+                  </form>
+                  <div className="space-y-2 text-sm max-h-48 overflow-y-auto">
+                    {dashboard.memberships.map((m) => (
+                      <div
+                        key={m.id}
+                        className="flex items-center justify-between p-2.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-warm)]"
+                      >
+                        <div>
+                          <p className="font-semibold">
+                            {m.display_name} ({m.role})
+                          </p>
+                          <p className="text-xs text-[var(--text-secondary)]">
+                            {m.branch_name}
+                            {m.household_name ? ` → ${m.household_name}` : ''}
+                            {m.can_invite ? ' • Can invite' : ''}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await apiFetch(`/api/admin/memberships/${m.id}`, { method: 'DELETE' });
+                            await loadAll();
+                          }}
+                          className="text-red-600 p-1 cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              {/* Secure Invitation Links & User Management */}
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                 <div className="surface-card rounded-3xl p-6 space-y-4">
                   <h2 className="font-serif-heritage text-2xl font-bold flex items-center gap-2">
                     <KeyRound className="w-5 h-5 text-[var(--accent-gold)]" />
-                    Invitation Codes
+                    Secure Branch Invitation Links
                   </h2>
-                  <div className="flex flex-wrap gap-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     <select
                       value={inviteRole}
                       onChange={(e) => setInviteRole(e.target.value as typeof inviteRole)}
                       className="px-3 py-2 rounded-xl border border-[var(--border-warm)] bg-[var(--bg-canvas)] text-sm"
                     >
+                      <option value="coordinator">Branch Coordinator</option>
                       <option value="contributor">Contributor</option>
                       <option value="viewer">Viewer</option>
                       <option value="admin">Admin</option>
                     </select>
+                    <select
+                      value={inviteBranchId}
+                      onChange={(e) => {
+                        setInviteBranchId(e.target.value);
+                        setInviteHouseholdId('');
+                      }}
+                      className="px-3 py-2 rounded-xl border border-[var(--border-warm)] bg-[var(--bg-canvas)] text-sm"
+                    >
+                      <option value="">All / general archive</option>
+                      {dashboard.branches.map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {b.name}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      value={inviteHouseholdId}
+                      onChange={(e) => setInviteHouseholdId(e.target.value)}
+                      className="px-3 py-2 rounded-xl border border-[var(--border-warm)] bg-[var(--bg-canvas)] text-sm"
+                    >
+                      <option value="">Any household in branch</option>
+                      {dashboard.households
+                        .filter((h) => !inviteBranchId || h.branch_id === inviteBranchId)
+                        .map((h) => (
+                          <option key={h.id} value={h.id}>
+                            {h.name}
+                          </option>
+                        ))}
+                    </select>
+                    <input
+                      value={inviteLabel}
+                      onChange={(e) => setInviteLabel(e.target.value)}
+                      placeholder="Label (e.g., For Cousin Grace)"
+                      className="px-3 py-2 rounded-xl border border-[var(--border-warm)] bg-[var(--bg-canvas)] text-sm"
+                    />
+                    <input
+                      type="number"
+                      min={1}
+                      max={365}
+                      value={inviteExpiryDays}
+                      onChange={(e) => setInviteExpiryDays(e.target.value)}
+                      placeholder="Expires in days"
+                      aria-label="Expires in days"
+                      className="px-3 py-2 rounded-xl border border-[var(--border-warm)] bg-[var(--bg-canvas)] text-sm"
+                    />
+                    <input
+                      type="number"
+                      min={1}
+                      max={50}
+                      value={inviteMaxUses}
+                      onChange={(e) => setInviteMaxUses(e.target.value)}
+                      placeholder="Max uses"
+                      aria-label="Maximum uses"
+                      className="px-3 py-2 rounded-xl border border-[var(--border-warm)] bg-[var(--bg-canvas)] text-sm"
+                    />
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <input
                       value={inviteNote}
                       onChange={(e) => setInviteNote(e.target.value)}
-                      placeholder="Note (e.g., For Uncle John)"
-                      className="flex-1 px-3 py-2 rounded-xl border border-[var(--border-warm)] bg-[var(--bg-canvas)] text-sm"
+                      placeholder="Optional note..."
+                      className="flex-1 min-w-[180px] px-3 py-2 rounded-xl border border-[var(--border-warm)] bg-[var(--bg-canvas)] text-sm"
                     />
+                    {inviteRole === 'coordinator' && (
+                      <label className="flex items-center gap-1.5 text-xs font-medium cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={inviteCanInvite}
+                          onChange={(e) => setInviteCanInvite(e.target.checked)}
+                        />
+                        Can invite household helpers
+                      </label>
+                    )}
                     <button
                       type="button"
                       onClick={handleCreateInvite}
                       className="btn-primary px-4 py-2 rounded-xl text-sm font-semibold cursor-pointer"
                     >
-                      Generate Code
+                      Generate Invite Link
                     </button>
                   </div>
-                  <div className="space-y-2 text-sm">
+
+                  {lastCreatedInviteLink && (
+                    <div className="rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-400 p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <code className="break-all font-semibold">{lastCreatedInviteLink}</code>
+                      <button
+                        type="button"
+                        onClick={() => void navigator.clipboard?.writeText(lastCreatedInviteLink)}
+                        className="px-2.5 py-1.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-warm)] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Copy className="w-3.5 h-3.5" />
+                        Copy Link
+                      </button>
+                    </div>
+                  )}
+
+                  <div className="space-y-2 text-sm max-h-64 overflow-y-auto">
                     {dashboard.invitations.map((inv) => (
                       <div
                         key={inv.id}
-                        className="flex items-center justify-between p-2.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-warm)]"
+                        className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-warm)]"
                       >
                         <div>
-                          <code className="font-bold">{inv.code}</code> ({inv.role}) •{' '}
-                          {inv.uses_count}/{inv.max_uses} used
+                          <p className="font-semibold">
+                            {inv.label || inv.note || inv.code}{' '}
+                            <span className="text-xs px-2 py-0.5 rounded-full bg-[var(--bg-muted)]">
+                              {inv.role}
+                            </span>
+                            {inv.revoked_at && (
+                              <span className="ml-1.5 text-xs px-2 py-0.5 rounded-full bg-red-100 text-red-800">
+                                Revoked
+                              </span>
+                            )}
+                          </p>
+                          <p className="text-xs text-[var(--text-secondary)]">
+                            {inv.branch_name ? `${inv.branch_name}` : 'General Archive'}
+                            {inv.household_name ? ` → ${inv.household_name}` : ''} •{' '}
+                            {inv.uses_count}/{inv.max_uses} used
+                            {inv.expires_at
+                              ? ` • Expires ${new Date(inv.expires_at).toLocaleDateString()}`
+                              : ''}
+                          </p>
                         </div>
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            await apiFetch(`/api/admin/invitations/${inv.id}`, { method: 'DELETE' });
-                            await loadAll();
-                          }}
-                          className="text-red-600 p-1"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
+                        <div className="flex items-center gap-1">
+                          {!inv.revoked_at && (
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                await apiFetch(`/api/admin/invitations/${inv.id}/revoke`, {
+                                  method: 'POST',
+                                });
+                                setBanner('Invitation revoked.');
+                                await loadAll();
+                              }}
+                              className="px-2.5 py-1 rounded-lg border border-amber-400 text-amber-800 dark:text-amber-200 text-xs font-semibold cursor-pointer"
+                            >
+                              Revoke
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await apiFetch(`/api/admin/invitations/${inv.id}`, {
+                                method: 'DELETE',
+                              });
+                              await loadAll();
+                            }}
+                            className="text-red-600 p-1 cursor-pointer"
+                            title="Delete invitation"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
                       </div>
                     ))}
                   </div>
@@ -1294,7 +1896,7 @@ export function AdminDashboardPage() {
                     <Users className="w-5 h-5 text-[var(--accent-forest)]" />
                     Registered Users
                   </h2>
-                  <div className="space-y-2 text-sm">
+                  <div className="space-y-2 text-sm max-h-96 overflow-y-auto">
                     {dashboard.users.map((u) => (
                       <div
                         key={u.id}
@@ -1317,6 +1919,7 @@ export function AdminDashboardPage() {
                           className="px-2.5 py-1.5 rounded-lg border border-[var(--border-warm)] bg-[var(--bg-surface)] text-xs"
                         >
                           <option value="admin">Admin</option>
+                          <option value="coordinator">Coordinator</option>
                           <option value="contributor">Contributor</option>
                           <option value="viewer">Viewer</option>
                         </select>

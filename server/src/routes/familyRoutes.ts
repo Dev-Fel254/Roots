@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { getDb } from '../db/database.js';
 import { requireAuth } from '../middleware/auth.js';
 import { submissionLimiter } from '../middleware/rateLimit.js';
+import { findPotentialDuplicates } from '../services/duplicateService.js';
 import { getAppSettingsMap, getHydratedFamilySnapshot } from '../services/familyQueryService.js';
 import { traceLineage } from '../services/treeEngine.js';
 import type { StoryRecord } from '../types/domain.js';
@@ -48,9 +49,11 @@ familyRouter.get(
       }));
 
     res.json({
+      family: snapshot.family,
       stats: snapshot.stats,
       generationalSummary: snapshot.generationalSummary,
       branches: snapshot.branches,
+      households: snapshot.households,
       settings: {
         familyTitle: snapshot.settings.family_title || 'Roots & Branches',
         familySubtitle:
@@ -339,5 +342,29 @@ familyRouter.get(
     const settings = await getAppSettingsMap(db);
     const valid = Boolean(settings.family_access_code && code === settings.family_access_code);
     res.json({ valid });
+  })
+);
+
+const duplicateCheckSchema = z.object({
+  fullName: z.string().min(2).max(160),
+  otherNames: z.string().max(160).nullable().optional(),
+  birthDate: z.string().max(40).nullable().optional(),
+  birthYear: z.number().int().min(1400).max(2100).nullable().optional(),
+  birthplace: z.string().max(160).nullable().optional(),
+  parentIds: z.array(z.string()).optional(),
+  excludePersonId: z.string().nullable().optional(),
+});
+
+familyRouter.post(
+  '/check-duplicates',
+  asyncHandler(async (req, res) => {
+    const parsed = duplicateCheckSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.json({ matches: [] });
+      return;
+    }
+    const db = getDb();
+    const matches = await findPotentialDuplicates(db, parsed.data);
+    res.json({ matches });
   })
 );

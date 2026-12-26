@@ -35,7 +35,9 @@ export interface SubmissionPayload {
     residence?: string | null;
     occupation?: string | null;
     biography?: string | null;
+    familyId?: string | null;
     branchId?: string | null;
+    householdId?: string | null;
     confidenceLevel?: ConfidenceLevel;
     confidenceSource?: string | null;
     avatarConfig?: Record<string, unknown>;
@@ -170,8 +172,14 @@ export async function approveSubmission(
   db: DbAdapter,
   submissionId: string,
   admin: PublicUser,
-  adminNote?: string
-): Promise<{ createdPersonId?: string; updatedPersonId?: string; createdStoryId?: string }> {
+  adminNote?: string,
+  mergeIntoPersonId?: string | null
+): Promise<{
+  createdPersonId?: string;
+  updatedPersonId?: string;
+  mergedPersonId?: string;
+  createdStoryId?: string;
+}> {
   const ts = nowIso();
 
   return db.transaction(async (tx) => {
@@ -181,6 +189,9 @@ export async function approveSubmission(
       target_person_id: string | null;
       submitted_by_user_id: string | null;
       contributor_name: string;
+      family_id: string | null;
+      branch_id: string | null;
+      household_id: string | null;
       payload_json: string;
       status: string;
     }>('SELECT * FROM submissions WHERE id = ?', [submissionId]);
@@ -193,12 +204,76 @@ export async function approveSubmission(
     }
 
     const payload = JSON.parse(sub.payload_json) as SubmissionPayload;
-    let subjectPersonId = sub.target_person_id || payload.targetPersonId || undefined;
+    const effectiveFamilyId = sub.family_id || payload.person?.familyId || 'family_default';
+    const effectiveBranchId = sub.branch_id || payload.person?.branchId || null;
+    const effectiveHouseholdId = sub.household_id || payload.person?.householdId || null;
+
+    let subjectPersonId =
+      mergeIntoPersonId || sub.target_person_id || payload.targetPersonId || undefined;
     let createdPersonId: string | undefined;
     let updatedPersonId: string | undefined;
+    let mergedPersonId: string | undefined;
     let createdStoryId: string | undefined;
 
-    if (sub.submission_type === 'new_person' && payload.person) {
+    if (mergeIntoPersonId && payload.person) {
+      // Merge submission safely into an existing canonical person without duplicating!
+      const existing = await tx.queryOne<PersonRecord>('SELECT * FROM persons WHERE id = ?', [
+        mergeIntoPersonId,
+      ]);
+      if (!existing) {
+        throw new Error('Selected duplicate target record no longer exists.');
+      }
+
+      const p = payload.person;
+      const photoId = p.photoId || payload.photoId || null;
+      const nextPhotoId = existing.photo_id || photoId;
+      if (!existing.photo_id && photoId) {
+        await tx.execute(
+          `UPDATE photographs SET person_id = ?, status = 'approved' WHERE id = ?`,
+          [mergeIntoPersonId, photoId]
+        );
+      }
+
+      await tx.execute(
+        `UPDATE persons SET
+          other_names = COALESCE(other_names, ?),
+          gender = COALESCE(gender, ?),
+          birth_date = COALESCE(birth_date, ?),
+          birth_year = COALESCE(birth_year, ?),
+          death_date = COALESCE(death_date, ?),
+          death_year = COALESCE(death_year, ?),
+          birthplace = COALESCE(birthplace, ?),
+          residence = COALESCE(residence, ?),
+          occupation = COALESCE(occupation, ?),
+          biography = COALESCE(biography, ?),
+          photo_id = ?,
+          branch_id = COALESCE(branch_id, ?),
+          household_id = COALESCE(household_id, ?),
+          confidence_level = CASE WHEN confidence_level IN ('unverified', 'unknown', 'oral_history') THEN 'corroborated' ELSE confidence_level END,
+          updated_at = ?
+         WHERE id = ?`,
+        [
+          p.otherNames || null,
+          p.gender || null,
+          p.birthDate || null,
+          extractBirthYear(p.birthDate, p.birthYear),
+          p.deathDate || null,
+          extractBirthYear(p.deathDate, p.deathYear),
+          p.birthplace || null,
+          p.residence || null,
+          p.occupation || null,
+          p.biography || null,
+          nextPhotoId,
+          effectiveBranchId,
+          effectiveHouseholdId,
+          ts,
+          mergeIntoPersonId,
+        ]
+      );
+
+      mergedPersonId = mergeIntoPersonId;
+      subjectPersonId = mergeIntoPersonId;
+    } else if (sub.submission_type === 'new_person' && payload.person) {
       const p = payload.person;
       const newPersonId = newId('person');
       const birthYear = extractBirthYear(p.birthDate, p.birthYear);
@@ -209,10 +284,10 @@ export async function approveSubmission(
         `INSERT INTO persons (
           id, full_name, other_names, gender, birth_date, birth_year, birth_date_approx,
           death_date, death_year, death_date_approx, is_living, birthplace, residence,
-          occupation, biography, photo_id, avatar_config, branch_id, confidence_level,
-          confidence_source, visibility, hide_exact_birth_for_living, is_sample, created_by,
+          occupation, biography, photo_id, avatar_config, family_id, branch_id, household_id,
+          confidence_level, confidence_source, visibility, hide_exact_birth_for_living, is_sample, created_by,
           created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'family', 1, 0, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'family', 1, 0, ?, ?, ?)`,
         [
           newPersonId,
           p.fullName.trim(),
@@ -231,7 +306,9 @@ export async function approveSubmission(
           p.biography || null,
           photoId,
           JSON.stringify(p.avatarConfig || {}),
-          p.branchId || null,
+          effectiveFamilyId,
+          effectiveBranchId,
+          effectiveHouseholdId,
           p.confidenceLevel || 'unverified',
           p.confidenceSource || `Submitted by ${sub.contributor_name}`,
           sub.submitted_by_user_id,
@@ -296,7 +373,7 @@ export async function approveSubmission(
           death_date = ?, death_year = ?, death_date_approx = ?,
           is_living = ?, birthplace = ?, residence = ?,
           occupation = ?, biography = ?, photo_id = ?,
-          avatar_config = ?, branch_id = ?, updated_at = ?
+          avatar_config = ?, branch_id = ?, household_id = ?, updated_at = ?
          WHERE id = ?`,
         [
           p.fullName?.trim() || existing.full_name,
@@ -316,6 +393,7 @@ export async function approveSubmission(
           nextPhotoId,
           p.avatarConfig ? JSON.stringify(p.avatarConfig) : existing.avatar_config,
           p.branchId !== undefined ? p.branchId : existing.branch_id,
+          p.householdId !== undefined ? p.householdId : existing.household_id || null,
           ts,
           subjectPersonId,
         ]
@@ -399,7 +477,7 @@ export async function approveSubmission(
           payload.story.category || 'oral_history',
           payload.story.factType || 'oral_recollection',
           payload.story.personId || subjectPersonId || null,
-          payload.story.branchId || payload.person?.branchId || null,
+          payload.story.branchId || effectiveBranchId,
           payload.story.generationLabel || null,
           payload.story.eventYear || null,
           payload.photoId || null,
@@ -422,22 +500,34 @@ export async function approveSubmission(
     await tx.execute(
       `INSERT INTO approval_history (id, submission_id, action, actor_user_id, actor_name, note, created_at)
        VALUES (?, ?, 'approved', ?, ?, ?, ?)`,
-      [newId('ah'), submissionId, admin.id, admin.displayName, adminNote || 'Approved', ts]
-    );
-
-    await tx.execute(
-      `INSERT INTO activity_logs (id, actor_user_id, actor_name, action_type, entity_type, entity_id, summary, created_at)
-       VALUES (?, ?, ?, 'approve_submission', 'submission', ?, ?, ?)`,
       [
-        newId('act'),
+        newId('ah'),
+        submissionId,
         admin.id,
         admin.displayName,
-        submissionId,
-        `Approved ${sub.submission_type.replace('_', ' ')} from ${sub.contributor_name}`,
+        mergeIntoPersonId
+          ? `${adminNote ? `${adminNote} — ` : ''}Merged into existing person ${mergeIntoPersonId}`
+          : adminNote || 'Approved',
         ts,
       ]
     );
 
-    return { createdPersonId, updatedPersonId, createdStoryId };
+    await tx.execute(
+      `INSERT INTO activity_logs (id, actor_user_id, actor_name, action_type, entity_type, entity_id, summary, family_id, branch_id, created_at)
+       VALUES (?, ?, ?, ?, 'submission', ?, ?, ?, ?, ?)`,
+      [
+        newId('act'),
+        admin.id,
+        admin.displayName,
+        mergeIntoPersonId ? 'merge_submission' : 'approve_submission',
+        submissionId,
+        `${mergeIntoPersonId ? 'Merged' : 'Approved'} ${sub.submission_type.replace('_', ' ')} from ${sub.contributor_name}`,
+        effectiveFamilyId,
+        effectiveBranchId,
+        ts,
+      ]
+    );
+
+    return { createdPersonId, updatedPersonId, mergedPersonId, createdStoryId };
   });
 }

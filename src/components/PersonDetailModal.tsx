@@ -32,6 +32,10 @@ export function ConfidenceBadge({ level }: { level: PersonDTO['confidenceLevel']
       label: 'Documented',
       cls: 'bg-teal-100 text-teal-900 border-teal-300 dark:bg-teal-950/60 dark:text-teal-200 dark:border-teal-700',
     },
+    corroborated: {
+      label: 'Confirmed by Multiple Relatives',
+      cls: 'bg-sky-100 text-sky-900 border-sky-300 dark:bg-sky-950/60 dark:text-sky-200 dark:border-sky-700',
+    },
     oral_history: {
       label: 'Oral History',
       cls: 'bg-amber-100 text-amber-900 border-amber-300 border-dashed dark:bg-amber-950/50 dark:text-amber-200 dark:border-amber-700',
@@ -230,6 +234,7 @@ export function PersonDetailModal({
                         style={{ backgroundColor: person.branchColor || '#1B3B2B' }}
                       />
                       {person.branchName}
+                      {person.householdName ? ` • ${person.householdName}` : ''}
                     </p>
                   )}
                 </div>

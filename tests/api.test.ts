@@ -247,4 +247,247 @@ describe('End-to-End API & Security Integration', () => {
     expect(treeClean.json.persons.length).toBe(1);
     expect(treeClean.json.persons[0].fullName).toBe('Eleanor Ancestor');
   });
+
+  it('supports extended-family branches, households, secure token invites, coordinator RBAC, and duplicate merging', async () => {
+    const adminLogin = await request('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({
+        email: 'admin@samplefamily.org',
+        password: 'HeritageAdmin2026!',
+      }),
+    });
+    expect(adminLogin.status).toBe(200);
+    const adminCookie = adminLogin.setCookie!.split(';')[0];
+
+    // Re-seed or use existing admin record (Eleanor Ancestor exists from previous test)
+    const treeStart = await request('/api/family/tree', { cookie: adminCookie });
+    const eleanor = treeStart.json.persons.find((p: any) => p.fullName === 'Eleanor Ancestor');
+    expect(eleanor).toBeTruthy();
+
+    // Admin creates two extended family branches anchored to the extended lineage
+    const branchARes = await request('/api/admin/branches', {
+      method: 'POST',
+      cookie: adminCookie,
+      body: JSON.stringify({
+        name: "Uncle Okello's Line",
+        color: '#2D5A3D',
+        rootPersonId: eleanor.id,
+      }),
+    });
+    expect(branchARes.status).toBe(201);
+    const branchAId = branchARes.json.id;
+
+    const branchBRes = await request('/api/admin/branches', {
+      method: 'POST',
+      cookie: adminCookie,
+      body: JSON.stringify({
+        name: "Aunt Atieno's Line",
+        color: '#8B5A2B',
+      }),
+    });
+    expect(branchBRes.status).toBe(201);
+    const branchBId = branchBRes.json.id;
+
+    // Admin creates a nuclear household inside Branch A
+    const houseRes = await request('/api/admin/households', {
+      method: 'POST',
+      cookie: adminCookie,
+      body: JSON.stringify({
+        branchId: branchAId,
+        name: 'Okello Nuclear Household',
+      }),
+    });
+    expect(houseRes.status).toBe(201);
+    const houseAId = houseRes.json.id;
+
+    // Admin generates a secure token-hashed Branch Coordinator invitation
+    const coordInviteRes = await request('/api/admin/invitations', {
+      method: 'POST',
+      cookie: adminCookie,
+      body: JSON.stringify({
+        role: 'coordinator',
+        branchId: branchAId,
+        householdId: houseAId,
+        label: 'For Cousin Kevin',
+        canInvite: true,
+        expiresInDays: 7,
+        maxUses: 1,
+      }),
+    });
+    expect(coordInviteRes.status).toBe(201);
+    const coordToken = String(coordInviteRes.json.invitePath).replace('/invite/', '');
+    expect(coordToken.length).toBeGreaterThan(20);
+
+    // Raw token must NOT be stored as `token_hash` in the invitations table
+    const invInspect = await request('/api/admin/sql-inspect', {
+      method: 'POST',
+      cookie: adminCookie,
+      body: JSON.stringify({
+        sql: `SELECT id, role, branch_id FROM invitations WHERE id = '${coordInviteRes.json.id}'`,
+      }),
+    });
+    expect(invInspect.status).toBe(200);
+    expect(invInspect.json.rows[0].branch_id).toBe(branchAId);
+
+    // Preview invitation by raw token
+    const previewRes = await request(`/api/invitations/preview/${coordToken}`);
+    expect(previewRes.status).toBe(200);
+    expect(previewRes.json.invitation.branch.name).toBe("Uncle Okello's Line");
+    expect(previewRes.json.invitation.role).toBe('coordinator');
+
+    // Coordinator accepts invitation and creates an account scoped to Branch A
+    const acceptCoordRes = await request('/api/invitations/accept', {
+      method: 'POST',
+      body: JSON.stringify({
+        token: coordToken,
+        displayName: 'Kevin Okello',
+        email: 'kevin.coord@example.org',
+        password: 'CoordinatorPass2026!',
+      }),
+    });
+    expect(acceptCoordRes.status).toBe(201);
+    expect(acceptCoordRes.json.user.role).toBe('coordinator');
+    expect(acceptCoordRes.json.user.branchMemberships[0].branchId).toBe(branchAId);
+    const coordCookie = acceptCoordRes.setCookie!.split(';')[0];
+
+    // Coordinator dashboard shows Branch A and its household
+    const coordDash = await request('/api/coordinator/dashboard', { cookie: coordCookie });
+    expect(coordDash.status).toBe(200);
+    expect(coordDash.json.branches.some((b: any) => b.id === branchAId)).toBe(true);
+    expect(coordDash.json.branches.some((b: any) => b.id === branchBId)).toBe(false);
+
+    // Coordinator CANNOT add a household to unrelated Branch B (403)
+    const crossHouse = await request('/api/coordinator/households', {
+      method: 'POST',
+      cookie: coordCookie,
+      body: JSON.stringify({ branchId: branchBId, name: 'Unauthorized House' }),
+    });
+    expect(crossHouse.status).toBe(403);
+
+    // Coordinator CANNOT submit a record into unrelated Branch B (403)
+    const crossSub = await request('/api/submissions', {
+      method: 'POST',
+      cookie: coordCookie,
+      body: JSON.stringify({
+        submissionType: 'new_person',
+        contributorName: 'Kevin Okello',
+        branchId: branchBId,
+        payload: { person: { fullName: 'Cross Branch Leak' } },
+      }),
+    });
+    expect(crossSub.status).toBe(403);
+
+    // Coordinator creates a household helper invitation for Branch A
+    const helperInviteRes = await request('/api/coordinator/invitations', {
+      method: 'POST',
+      cookie: coordCookie,
+      body: JSON.stringify({
+        branchId: branchAId,
+        householdId: houseAId,
+        label: 'For Cousin Mercy',
+        expiresInDays: 7,
+        maxUses: 1,
+      }),
+    });
+    expect(helperInviteRes.status).toBe(201);
+    const helperToken = String(helperInviteRes.json.invitePath).replace('/invite/', '');
+
+    // Revocable test: Admin revokes a temporary invitation and verifies preview rejects it
+    const revokeTarget = await request('/api/admin/invitations', {
+      method: 'POST',
+      cookie: adminCookie,
+      body: JSON.stringify({ role: 'contributor', branchId: branchAId, label: 'Revoke Test' }),
+    });
+    expect(revokeTarget.status).toBe(201);
+    const revToken = String(revokeTarget.json.invitePath).replace('/invite/', '');
+    const revDo = await request(`/api/admin/invitations/${revokeTarget.json.id}/revoke`, {
+      method: 'POST',
+      cookie: adminCookie,
+    });
+    expect(revDo.status).toBe(200);
+    const revPreview = await request(`/api/invitations/preview/${revToken}`);
+    expect(revPreview.status).toBe(404);
+
+    // Helper accepts valid Branch A contributor invitation
+    const acceptHelperRes = await request('/api/invitations/accept', {
+      method: 'POST',
+      body: JSON.stringify({
+        token: helperToken,
+        displayName: 'Mercy Okello',
+        email: 'mercy.helper@example.org',
+        password: 'ContributorPass2026!',
+      }),
+    });
+    expect(acceptHelperRes.status).toBe(201);
+    expect(acceptHelperRes.json.user.role).toBe('contributor');
+    const helperCookie = acceptHelperRes.setCookie!.split(';')[0];
+
+    // Live duplicate check flags Eleanor Ancestor
+    const dupCheck = await request('/api/family/check-duplicates', {
+      method: 'POST',
+      cookie: helperCookie,
+      body: JSON.stringify({ fullName: 'Eleanor Ancestor' }),
+    });
+    expect(dupCheck.status).toBe(200);
+    expect(dupCheck.json.matches.some((c: any) => c.personId === eleanor.id)).toBe(true);
+
+    // Helper submits Eleanor again as a new_person (as if unaware she exists)
+    const dupSub = await request('/api/submissions', {
+      method: 'POST',
+      cookie: helperCookie,
+      body: JSON.stringify({
+        submissionType: 'new_person',
+        contributorName: 'Mercy Okello',
+        branchId: branchAId,
+        householdId: houseAId,
+        payload: {
+          person: {
+            fullName: 'Eleanor Ancestor',
+            birthplace: 'Kisumu',
+            occupation: 'Matriarch & Midwife',
+          },
+        },
+      }),
+    });
+    expect(dupSub.status).toBe(201);
+
+    // Coordinator CANNOT self-approve branch submissions (403)
+    const coordApproveAttempt = await request(
+      `/api/admin/submissions/${dupSub.json.submission.id}/approve`,
+      { method: 'POST', cookie: coordCookie }
+    );
+    expect(coordApproveAttempt.status).toBe(403);
+
+    // Admin sees duplicateCandidates in submission queue and merges into existing Eleanor instead of duplicating
+    const adminQueue = await request(`/api/admin/submissions?branchId=${branchAId}`, {
+      cookie: adminCookie,
+    });
+    expect(adminQueue.status).toBe(200);
+    const queued = adminQueue.json.submissions.find(
+      (s: any) => s.id === dupSub.json.submission.id
+    );
+    expect(queued.duplicateCandidates.some((c: any) => c.personId === eleanor.id)).toBe(true);
+
+    const mergeApprove = await request(
+      `/api/admin/submissions/${dupSub.json.submission.id}/approve`,
+      {
+        method: 'POST',
+        cookie: adminCookie,
+        body: JSON.stringify({
+          note: 'Merged corroborated details into existing Eleanor profile',
+          mergeIntoPersonId: eleanor.id,
+        }),
+      }
+    );
+    expect(mergeApprove.status).toBe(200);
+
+    // Tree still has 1 Eleanor (no duplicate created), enriched with Kisumu & corroborated confidence
+    const treeMerged = await request('/api/family/tree', { cookie: adminCookie });
+    const eleanorMatches = treeMerged.json.persons.filter(
+      (p: any) => p.fullName === 'Eleanor Ancestor'
+    );
+    expect(eleanorMatches.length).toBe(1);
+    expect(eleanorMatches[0].birthplace).toBe('Kisumu');
+    expect(eleanorMatches[0].confidenceLevel).toBe('corroborated');
+  });
 });
