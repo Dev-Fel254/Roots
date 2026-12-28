@@ -214,6 +214,19 @@ submissionRouter.post(
         });
         return;
       }
+      if (
+        req.user &&
+        req.user.role !== 'admin' &&
+        data.branchId &&
+        existing.branch_id &&
+        existing.branch_id !== data.branchId
+      ) {
+        res.status(403).json({
+          error: 'This record belongs to a different family branch.',
+          code: 'BRANCH_FORBIDDEN',
+        });
+        return;
+      }
       if (!resolvedBranchId && existing.branch_id) {
         resolvedBranchId = existing.branch_id;
       }

@@ -157,9 +157,9 @@ const inviteCreateSchema = z.object({
   householdId: z.string().nullable().optional(),
   role: z.enum(['contributor', 'viewer']).default('contributor'),
   email: z.string().email().nullable().optional().or(z.literal('')),
-  label: z.string().max(120).optional(),
-  expiresInDays: z.number().int().min(1).max(365).default(30),
-  maxUses: z.number().int().min(1).max(25).default(1),
+  label: z.string().max(120).nullable().optional(),
+  expiresInDays: z.coerce.number().int().min(1).max(365).default(30),
+  maxUses: z.coerce.number().int().min(1).max(25).default(1),
 });
 
 coordinatorRouter.post(

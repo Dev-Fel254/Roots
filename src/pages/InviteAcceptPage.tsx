@@ -14,6 +14,7 @@ import {
 import { InteractiveTutorialModal } from '../components/InteractiveTutorials';
 import { useAuth } from '../context/AuthContext';
 import { apiFetch } from '../lib/api';
+import { clearAllGuidedDrafts } from '../lib/draftStorage';
 
 interface InvitePreview {
   valid: boolean;
@@ -83,6 +84,7 @@ export function InviteAcceptPage() {
               }),
         }),
       });
+      clearAllGuidedDrafts();
       await refreshAuth();
       setAccepted(true);
     } catch (err) {

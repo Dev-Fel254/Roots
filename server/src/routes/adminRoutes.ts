@@ -890,10 +890,10 @@ const createInviteSchema = z.object({
   branchId: z.string().nullable().optional(),
   householdId: z.string().nullable().optional(),
   canInvite: z.boolean().optional(),
-  expiresInDays: z.number().int().min(1).max(365).default(30),
-  maxUses: z.number().int().min(1).max(100).default(1),
-  label: z.string().max(120).optional(),
-  note: z.string().max(300).optional(),
+  expiresInDays: z.coerce.number().int().min(1).max(365).default(14),
+  maxUses: z.coerce.number().int().min(1).max(100).default(1),
+  label: z.string().max(120).nullable().optional(),
+  note: z.string().max(300).nullable().optional(),
 });
 
 adminRouter.post(

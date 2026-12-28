@@ -392,11 +392,19 @@ describe('End-to-End API & Security Integration', () => {
     expect(helperInviteRes.status).toBe(201);
     const helperToken = String(helperInviteRes.json.invitePath).replace('/invite/', '');
 
-    // Revocable test: Admin revokes a temporary invitation and verifies preview rejects it
+    // Revocable test: Admin revokes a temporary invitation (also tests nullable note/branchId like UI form)
     const revokeTarget = await request('/api/admin/invitations', {
       method: 'POST',
       cookie: adminCookie,
-      body: JSON.stringify({ role: 'contributor', branchId: branchAId, label: 'Revoke Test' }),
+      body: JSON.stringify({
+        role: 'coordinator',
+        branchId: null,
+        householdId: null,
+        label: 'For Cousin Roy',
+        note: null,
+        expiresInDays: 14,
+        maxUses: 1,
+      }),
     });
     expect(revokeTarget.status).toBe(201);
     const revToken = String(revokeTarget.json.invitePath).replace('/invite/', '');

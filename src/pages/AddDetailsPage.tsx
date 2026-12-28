@@ -26,6 +26,7 @@ import { DEFAULT_AVATAR_CONFIG, ProfilePortrait } from '../components/PersonAvat
 import { useAuth } from '../context/AuthContext';
 import { usePreferences } from '../context/PreferencesContext';
 import { apiFetch } from '../lib/api';
+import { clearAllGuidedDrafts, getGuidedDraftStorageKey } from '../lib/draftStorage';
 import {
   getRelationshipCandidates,
   parseBirthYearFromInput,
@@ -91,8 +92,6 @@ interface DraftState {
   familyAccessCode: string;
 }
 
-const DRAFT_STORAGE_KEY = 'rb_guided_submission_draft_v1';
-
 const INITIAL_DRAFT: DraftState = {
   recordMode: 'new',
   targetPersonId: '',
@@ -157,11 +156,22 @@ export function AddDetailsPage() {
   const [submittedId, setSubmittedId] = useState<string | null>(null);
   const [tutorialOpen, setTutorialOpen] = useState(false);
   const [tutorialTrack, setTutorialTrack] = useState<TutorialTrack>('personal');
+  const [draftOwnerKey, setDraftOwnerKey] = useState<string>(() =>
+    getGuidedDraftStorageKey(user?.id)
+  );
 
   const [draft, setDraft] = useState<DraftState>(() => {
     try {
-      const saved = localStorage.getItem(DRAFT_STORAGE_KEY);
-      if (saved) return { ...INITIAL_DRAFT, ...JSON.parse(saved) };
+      window.localStorage.removeItem('rb_guided_submission_draft_v1');
+      const key = getGuidedDraftStorageKey(user?.id);
+      const saved = window.localStorage.getItem(key);
+      if (saved) {
+        const parsed = JSON.parse(saved) as Partial<DraftState>;
+        // Never restore an abandoned "edit" session across page loads: avoids silently overwriting someone else
+        if (parsed.recordMode !== 'edit' && !parsed.targetPersonId) {
+          return { ...INITIAL_DRAFT, ...parsed };
+        }
+      }
     } catch {
       // ignore invalid storage
     }
@@ -187,8 +197,38 @@ export function AddDetailsPage() {
       });
   }, []);
 
-  // Pre-populate contributor name/email and default branch/household from signed-in user
+  // Reset form cleanly if the signed-in user identity changes, then pre-fill contributor & branch metadata
   useEffect(() => {
+    const nextKey = getGuidedDraftStorageKey(user?.id);
+    if (nextKey !== draftOwnerKey) {
+      setDraftOwnerKey(nextKey);
+      let loaded: DraftState = { ...INITIAL_DRAFT };
+      try {
+        const saved = window.localStorage.getItem(nextKey);
+        if (saved) {
+          const parsed = JSON.parse(saved) as Partial<DraftState>;
+          if (parsed.recordMode !== 'edit' && !parsed.targetPersonId) {
+            loaded = { ...INITIAL_DRAFT, ...parsed };
+          }
+        }
+      } catch {
+        // ignore storage errors
+      }
+      if (user) {
+        const primaryMembership = user.branchMemberships?.[0];
+        loaded = {
+          ...loaded,
+          contributorName: loaded.contributorName || user.displayName,
+          contributorEmail:
+            loaded.contributorEmail || (user.email.endsWith('.local') ? '' : user.email),
+          branchId: loaded.branchId || primaryMembership?.branchId || '',
+          householdId: loaded.householdId || primaryMembership?.householdId || '',
+        };
+      }
+      setDraft(loaded);
+      return;
+    }
+
     if (user) {
       const primaryMembership = user.branchMemberships?.[0];
       setDraft((d) => ({
@@ -200,7 +240,7 @@ export function AddDetailsPage() {
         householdId: d.householdId || primaryMembership?.householdId || '',
       }));
     }
-  }, [user]);
+  }, [user, draftOwnerKey]);
 
   // Handle URL parameters (?mode=edit&personId=..., ?mode=relative&anchorId=..., ?branchId=..., ?intent=...)
   useEffect(() => {
@@ -211,17 +251,33 @@ export function AddDetailsPage() {
     const paramHouseholdId = searchParams.get('householdId');
     const intent = searchParams.get('intent');
 
+    // Starting a new branch/household/intent link MUST start from a blank person draft (never inherit stale edits)
+    if (intent && mode !== 'edit' && mode !== 'relative') {
+      const primaryMembership = user?.branchMemberships?.[0];
+      setDraft({
+        ...INITIAL_DRAFT,
+        recordMode: 'new',
+        targetPersonId: '',
+        anchorPersonId: '',
+        contributorName: user?.displayName || '',
+        contributorEmail:
+          user && !user.email.endsWith('.local') ? user.email : '',
+        branchId: paramBranchId || primaryMembership?.branchId || '',
+        householdId: paramHouseholdId || primaryMembership?.householdId || '',
+      });
+      setStep(2);
+      setPersonSubStep(0);
+      return;
+    }
+
     if (paramBranchId || paramHouseholdId) {
       setDraft((d) => ({
         ...d,
+        // Changing target branch clears any stale edit target from another branch
+        ...(d.recordMode === 'edit' ? { recordMode: 'new' as const, targetPersonId: '', fullName: '', otherNames: '' } : {}),
         branchId: paramBranchId || d.branchId,
         householdId: paramHouseholdId || d.householdId,
       }));
-    }
-
-    if (intent && !mode) {
-      setStep(2);
-      setPersonSubStep(0);
     }
 
     if (mode === 'edit' && personId && persons.length > 0) {
@@ -231,6 +287,7 @@ export function AddDetailsPage() {
           ...d,
           recordMode: 'edit',
           targetPersonId: existing.id,
+          anchorPersonId: '',
           fullName: existing.fullName,
           otherNames: existing.otherNames || '',
           gender: existing.gender || '',
@@ -242,22 +299,29 @@ export function AddDetailsPage() {
           residence: existing.residence || '',
           occupation: existing.occupation || '',
           biography: existing.biography || '',
-          branchId: existing.branchId || '',
+          branchId: existing.branchId || d.branchId || '',
+          householdId: existing.householdId || d.householdId || '',
           photoId: existing.photoId,
           photoUrl: existing.photoUrl,
           avatarConfig: existing.avatarConfig || DEFAULT_AVATAR_CONFIG,
         }));
         setStep(2);
+        setPersonSubStep(0);
       }
     } else if (mode === 'relative' && anchorId) {
       setDraft((d) => ({
-        ...d,
+        ...INITIAL_DRAFT,
         recordMode: 'relative',
         anchorPersonId: anchorId,
+        targetPersonId: '',
+        contributorName: d.contributorName || user?.displayName || '',
+        contributorEmail: d.contributorEmail || (user && !user.email.endsWith('.local') ? user.email : ''),
+        branchId: paramBranchId || d.branchId,
+        householdId: paramHouseholdId || d.householdId,
       }));
       setStep(1);
     }
-  }, [searchParams, persons]);
+  }, [searchParams, persons, user]);
 
   // Live duplicate check while adding a new person
   useEffect(() => {
@@ -281,23 +345,30 @@ export function AddDetailsPage() {
     return () => window.clearTimeout(timer);
   }, [draft.fullName, draft.otherNames, draft.birthDate, draft.birthplace, draft.recordMode, step]);
 
-  // Persist draft automatically so data is never lost
+  // Persist non-edit draft automatically per signed-in user so unsaved work isn't lost or leaked
   useEffect(() => {
-    if (step < 7) {
-      localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(draft));
+    if (step < 7 && draft.recordMode !== 'edit') {
+      localStorage.setItem(draftOwnerKey, JSON.stringify(draft));
     }
-  }, [draft, step]);
+  }, [draft, step, draftOwnerKey]);
 
   const filteredPersons = useMemo(() => {
     const q = searchFilter.trim().toLowerCase();
-    if (!q) return persons;
-    return persons.filter(
+    const scopedBranchIds =
+      user && user.role !== 'admin' && user.branchMemberships?.length
+        ? new Set(user.branchMemberships.map((m) => m.branchId))
+        : null;
+    const branchEligible = scopedBranchIds
+      ? persons.filter((p) => !p.branchId || scopedBranchIds.has(p.branchId))
+      : persons;
+    if (!q) return branchEligible;
+    return branchEligible.filter(
       (p) =>
         p.fullName.toLowerCase().includes(q) ||
         (p.otherNames && p.otherNames.toLowerCase().includes(q)) ||
         (p.residence && p.residence.toLowerCase().includes(q))
     );
-  }, [persons, searchFilter]);
+  }, [persons, searchFilter, user]);
 
   const anchorPerson = persons.find((p) => p.id === draft.anchorPersonId);
   const urlMode = searchParams.get('mode');
@@ -496,7 +567,7 @@ export function AddDetailsPage() {
       });
 
       setSubmittedId(res.submission.id);
-      localStorage.removeItem(DRAFT_STORAGE_KEY);
+      clearAllGuidedDrafts();
       setStep(7);
     } catch (err) {
       setError(
@@ -510,8 +581,15 @@ export function AddDetailsPage() {
   };
 
   const handleStartOver = () => {
-    localStorage.removeItem(DRAFT_STORAGE_KEY);
-    setDraft(INITIAL_DRAFT);
+    clearAllGuidedDrafts();
+    const primaryMembership = user?.branchMemberships?.[0];
+    setDraft({
+      ...INITIAL_DRAFT,
+      contributorName: user?.displayName || '',
+      contributorEmail: user && !user.email.endsWith('.local') ? user.email : '',
+      branchId: searchParams.get('branchId') || primaryMembership?.branchId || '',
+      householdId: searchParams.get('householdId') || primaryMembership?.householdId || '',
+    });
     setStep(0);
     setPersonSubStep(0);
     setSubmittedId(null);
@@ -794,6 +872,27 @@ export function AddDetailsPage() {
         </div>
       </div>
 
+      {draft.recordMode === 'edit' && draft.targetPersonId && step < 7 && (
+        <div className="rounded-2xl border-2 border-amber-400 bg-amber-50 dark:bg-amber-950/40 px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-sm">
+          <div>
+            <strong className="text-amber-900 dark:text-amber-200">
+              Updating existing record:{' '}
+              {persons.find((p) => p.id === draft.targetPersonId)?.fullName || 'Selected relative'}
+            </strong>
+            <span className="block text-xs text-amber-900/80 dark:text-amber-200/80">
+              Intended to add a brand-new person instead? Clear this form first so you don&apos;t overwrite an existing relative.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={handleStartOver}
+            className="px-3.5 py-1.5 rounded-xl bg-amber-700 hover:bg-amber-800 text-white text-xs font-bold cursor-pointer"
+          >
+            Clear &amp; Add New Person
+          </button>
+        </div>
+      )}
+
       {error && (
         <div
           role="alert"
@@ -901,7 +1000,18 @@ export function AddDetailsPage() {
                     <button
                       type="button"
                       onClick={() => {
-                        setDraft({ ...draft, recordMode: 'new', targetPersonId: '' });
+                        clearAllGuidedDrafts();
+                        setDraft((d) => ({
+                          ...INITIAL_DRAFT,
+                          recordMode: 'new',
+                          targetPersonId: '',
+                          anchorPersonId: '',
+                          contributorName: d.contributorName,
+                          contributorEmail: d.contributorEmail,
+                          branchId: d.branchId,
+                          householdId: d.householdId,
+                          familyAccessCode: d.familyAccessCode,
+                        }));
                         setStep(2);
                         setPersonSubStep(0);
                       }}

@@ -504,6 +504,8 @@ export function AdminDashboardPage() {
 
   const handleCreateInvite = async () => {
     setError(null);
+    const parsedDays = Math.min(365, Math.max(1, Number(inviteExpiryDays) || 14));
+    const parsedUses = Math.min(100, Math.max(1, Number(inviteMaxUses) || 1));
     try {
       const res = await apiFetch<{ id: string; invitePath: string }>('/api/admin/invitations', {
         method: 'POST',
@@ -511,11 +513,11 @@ export function AdminDashboardPage() {
           role: inviteRole,
           branchId: inviteBranchId || null,
           householdId: inviteHouseholdId || null,
-          label: inviteLabel.trim() || null,
-          note: inviteNote.trim() || null,
+          label: inviteLabel.trim() || undefined,
+          note: inviteNote.trim() || undefined,
           canInvite: inviteRole === 'coordinator' ? inviteCanInvite : false,
-          expiresInDays: Number(inviteExpiryDays) || 14,
-          maxUses: Number(inviteMaxUses) || 1,
+          expiresInDays: parsedDays,
+          maxUses: parsedUses,
         }),
       });
       const fullUrl =
@@ -1722,72 +1724,113 @@ export function AdminDashboardPage() {
                     <KeyRound className="w-5 h-5 text-[var(--accent-gold)]" />
                     Secure Branch Invitation Links
                   </h2>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    <select
-                      value={inviteRole}
-                      onChange={(e) => setInviteRole(e.target.value as typeof inviteRole)}
-                      className="px-3 py-2 rounded-xl border border-[var(--border-warm)] bg-[var(--bg-canvas)] text-sm"
-                    >
-                      <option value="coordinator">Branch Coordinator</option>
-                      <option value="contributor">Contributor</option>
-                      <option value="viewer">Viewer</option>
-                      <option value="admin">Admin</option>
-                    </select>
-                    <select
-                      value={inviteBranchId}
-                      onChange={(e) => {
-                        setInviteBranchId(e.target.value);
-                        setInviteHouseholdId('');
-                      }}
-                      className="px-3 py-2 rounded-xl border border-[var(--border-warm)] bg-[var(--bg-canvas)] text-sm"
-                    >
-                      <option value="">All / general archive</option>
-                      {dashboard.branches.map((b) => (
-                        <option key={b.id} value={b.id}>
-                          {b.name}
-                        </option>
-                      ))}
-                    </select>
-                    <select
-                      value={inviteHouseholdId}
-                      onChange={(e) => setInviteHouseholdId(e.target.value)}
-                      className="px-3 py-2 rounded-xl border border-[var(--border-warm)] bg-[var(--bg-canvas)] text-sm"
-                    >
-                      <option value="">Any household in branch</option>
-                      {dashboard.households
-                        .filter((h) => !inviteBranchId || h.branch_id === inviteBranchId)
-                        .map((h) => (
-                          <option key={h.id} value={h.id}>
-                            {h.name}
+                  {dashboard.branches.length === 0 && (
+                    <p className="text-xs rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-700 p-2.5 text-amber-900 dark:text-amber-200">
+                      Tip: Add at least one branch in <strong>Family Branches</strong> above first if you want your cousin locked to a specific aunt or uncle&apos;s line.
+                    </p>
+                  )}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold mb-1">
+                        Role for This Person
+                      </label>
+                      <select
+                        value={inviteRole}
+                        onChange={(e) => setInviteRole(e.target.value as typeof inviteRole)}
+                        className="w-full px-3 py-2 rounded-xl border border-[var(--border-warm)] bg-[var(--bg-canvas)] text-sm"
+                      >
+                        <option value="coordinator">Branch Coordinator (Manages a branch)</option>
+                        <option value="contributor">Contributor (Submits details)</option>
+                        <option value="viewer">Viewer (Read-only)</option>
+                        <option value="admin">Admin</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold mb-1">
+                        Family Branch
+                      </label>
+                      <select
+                        value={inviteBranchId}
+                        onChange={(e) => {
+                          setInviteBranchId(e.target.value);
+                          setInviteHouseholdId('');
+                        }}
+                        className="w-full px-3 py-2 rounded-xl border border-[var(--border-warm)] bg-[var(--bg-canvas)] text-sm"
+                      >
+                        <option value="">All / general archive</option>
+                        {dashboard.branches.map((b) => (
+                          <option key={b.id} value={b.id}>
+                            {b.name}
                           </option>
                         ))}
-                    </select>
-                    <input
-                      value={inviteLabel}
-                      onChange={(e) => setInviteLabel(e.target.value)}
-                      placeholder="Label (e.g., For Cousin Grace)"
-                      className="px-3 py-2 rounded-xl border border-[var(--border-warm)] bg-[var(--bg-canvas)] text-sm"
-                    />
-                    <input
-                      type="number"
-                      min={1}
-                      max={365}
-                      value={inviteExpiryDays}
-                      onChange={(e) => setInviteExpiryDays(e.target.value)}
-                      placeholder="Expires in days"
-                      aria-label="Expires in days"
-                      className="px-3 py-2 rounded-xl border border-[var(--border-warm)] bg-[var(--bg-canvas)] text-sm"
-                    />
-                    <input
-                      type="number"
-                      min={1}
-                      max={50}
-                      value={inviteMaxUses}
-                      onChange={(e) => setInviteMaxUses(e.target.value)}
-                      placeholder="Max uses"
-                      aria-label="Maximum uses"
-                      className="px-3 py-2 rounded-xl border border-[var(--border-warm)] bg-[var(--bg-canvas)] text-sm"
-                    />
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold mb-1">
+                        Household (Optional)
+                      </label>
+                      <select
+                        value={inviteHouseholdId}
+                        onChange={(e) => setInviteHouseholdId(e.target.value)}
+                        className="w-full px-3 py-2 rounded-xl border border-[var(--border-warm)] bg-[var(--bg-canvas)] text-sm"
+                      >
+                        <option value="">Any household in branch</option>
+                        {dashboard.households
+                          .filter((h) => !inviteBranchId || h.branch_id === inviteBranchId)
+                          .map((h) => (
+                            <option key={h.id} value={h.id}>
+                              {h.name}
+                            </option>
+                          ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold mb-1">
+                        Recipient Name / Label
+                      </label>
+                      <input
+                        value={inviteLabel}
+                        onChange={(e) => setInviteLabel(e.target.value)}
+                        placeholder="e.g., For Cousin Roy"
+                        className="w-full px-3 py-2 rounded-xl border border-[var(--border-warm)] bg-[var(--bg-canvas)] text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold mb-1">
+                        Expires After (Days)
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={365}
+                        value={inviteExpiryDays}
+                        onChange={(e) => setInviteExpiryDays(e.target.value)}
+                        placeholder="14"
+                        aria-label="Expires After (Days)"
+                        className="w-full px-3 py-2 rounded-xl border border-[var(--border-warm)] bg-[var(--bg-canvas)] text-sm"
+                      />
+                      <span className="block text-[11px] text-[var(--text-secondary)] mt-0.5">
+                        Link expires after this many days (default: 14).
+                      </span>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold mb-1">
+                        How Many People Can Use It
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={50}
+                        value={inviteMaxUses}
+                        onChange={(e) => setInviteMaxUses(e.target.value)}
+                        placeholder="1"
+                        aria-label="How Many People Can Use It"
+                        className="w-full px-3 py-2 rounded-xl border border-[var(--border-warm)] bg-[var(--bg-canvas)] text-sm"
+                      />
+                      <span className="block text-[11px] text-[var(--text-secondary)] mt-0.5">
+                        1 = private for one cousin; increase if siblings share it.
+                      </span>
+                    </div>
                   </div>
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <input

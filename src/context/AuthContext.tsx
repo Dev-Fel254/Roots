@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { apiFetch } from '../lib/api';
+import { clearAllGuidedDrafts } from '../lib/draftStorage';
 import type { PublicUser } from '../types/family';
 
 interface AuthContextValue {
@@ -60,6 +61,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       method: 'POST',
       body: JSON.stringify({ email, password }),
     });
+    clearAllGuidedDrafts();
     setUser(res.user);
     await refreshAuth();
     return res.user;
@@ -75,6 +77,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       method: 'POST',
       body: JSON.stringify(params),
     });
+    clearAllGuidedDrafts();
     setUser(res.user);
     await refreshAuth();
     return res.user;
@@ -85,6 +88,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       method: 'POST',
       body: JSON.stringify({ displayName, accessCode }),
     });
+    clearAllGuidedDrafts();
     setUser(res.user);
     await refreshAuth();
     return res.user;
@@ -101,6 +105,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       method: 'POST',
       body: JSON.stringify(params),
     });
+    clearAllGuidedDrafts();
     setUser(res.user);
     await refreshAuth();
     return res.user;
@@ -108,6 +113,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const logout = async () => {
     await apiFetch('/api/auth/logout', { method: 'POST' });
+    clearAllGuidedDrafts();
     setUser(null);
     await refreshAuth();
   };
