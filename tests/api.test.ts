@@ -497,5 +497,43 @@ describe('End-to-End API & Security Integration', () => {
     expect(eleanorMatches.length).toBe(1);
     expect(eleanorMatches[0].birthplace).toBe('Kisumu');
     expect(eleanorMatches[0].confidenceLevel).toBe('corroborated');
+
+    // Admin can move a person out of an accidental branch assignment back to no branch (null)
+    const clearPersonBranch = await request(`/api/admin/persons/${eleanor.id}`, {
+      method: 'PUT',
+      cookie: adminCookie,
+      body: JSON.stringify({ branchId: null, householdId: null }),
+    });
+    expect(clearPersonBranch.status).toBe(200);
+    const treeUnbranched = await request('/api/family/tree', { cookie: adminCookie });
+    const eleanorCleared = treeUnbranched.json.persons.find((p: any) => p.id === eleanor.id);
+    expect(eleanorCleared.branchId).toBeNull();
+
+    // Admin can delete a faulty contributor user account safely (including cleaning memberships/sessions) without deleting self
+    const dashBeforeDelete = await request('/api/admin/dashboard', { cookie: adminCookie });
+    const adminSelf = dashBeforeDelete.json.users.find(
+      (u: any) => u.email === 'admin@samplefamily.org'
+    );
+    const mercyUser = dashBeforeDelete.json.users.find(
+      (u: any) => u.email === 'mercy.helper@example.org'
+    );
+    expect(mercyUser).toBeTruthy();
+
+    const selfDel = await request(`/api/admin/users/${adminSelf.id}`, {
+      method: 'DELETE',
+      cookie: adminCookie,
+    });
+    expect(selfDel.status).toBe(400);
+
+    const mercyDel = await request(`/api/admin/users/${mercyUser.id}`, {
+      method: 'DELETE',
+      cookie: adminCookie,
+    });
+    expect(mercyDel.status).toBe(200);
+
+    const dashAfterDelete = await request('/api/admin/dashboard', { cookie: adminCookie });
+    expect(
+      dashAfterDelete.json.users.some((u: any) => u.email === 'mercy.helper@example.org')
+    ).toBe(false);
   });
 });

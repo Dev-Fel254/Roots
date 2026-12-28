@@ -19,7 +19,14 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { usePreferences } from '../context/PreferencesContext';
 import { apiFetch } from '../lib/api';
-import type { LineageResult, PersonDTO, PersonRelatives, StoryItem } from '../types/family';
+import { getKinshipProfile } from '../lib/relationshipFilters';
+import type {
+  LineageResult,
+  PersonDTO,
+  PersonRelatives,
+  RelationshipRecord,
+  StoryItem,
+} from '../types/family';
 import { ProfilePortrait } from './PersonAvatar';
 
 export function ConfidenceBadge({ level }: { level: PersonDTO['confidenceLevel'] }) {
@@ -61,12 +68,14 @@ export function ConfidenceBadge({ level }: { level: PersonDTO['confidenceLevel']
 export function PersonDetailModal({
   personId,
   allPersons,
+  relationships = [],
   onClose,
   onSelectPerson,
   onTraceLineage,
 }: {
   personId: string | null;
   allPersons: PersonDTO[];
+  relationships?: RelationshipRecord[];
   onClose: () => void;
   onSelectPerson: (id: string) => void;
   onTraceLineage?: (id: string) => void;
@@ -400,6 +409,42 @@ export function PersonDetailModal({
                         extra: 'Child',
                       }))
                     )}
+                    {relationships.length > 0 &&
+                      (() => {
+                        const kin = getKinshipProfile(person.id, relationships);
+                        return (
+                          <>
+                            {renderRelativeChips(
+                              'Grandparents',
+                              Array.from(kin.grandparents).map((id) => ({
+                                personId: id,
+                                extra: 'Grandparent',
+                              }))
+                            )}
+                            {renderRelativeChips(
+                              'Aunts & Uncles',
+                              Array.from(kin.auntsUncles).map((id) => ({
+                                personId: id,
+                                extra: 'Aunt / Uncle',
+                              }))
+                            )}
+                            {renderRelativeChips(
+                              'Cousins',
+                              Array.from(kin.cousins).map((id) => ({
+                                personId: id,
+                                extra: 'Cousin',
+                              }))
+                            )}
+                            {renderRelativeChips(
+                              'Grandchildren',
+                              Array.from(kin.grandchildren).map((id) => ({
+                                personId: id,
+                                extra: 'Grandchild',
+                              }))
+                            )}
+                          </>
+                        );
+                      })()}
                   </div>
                 )}
 

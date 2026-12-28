@@ -805,6 +805,7 @@ function FamilyTreeInner() {
       <PersonDetailModal
         personId={modalPersonId}
         allPersons={snapshot?.persons || []}
+        relationships={snapshot?.relationships || []}
         onClose={() => setModalPersonId(null)}
         onSelectPerson={(id) => {
           setModalPersonId(id);

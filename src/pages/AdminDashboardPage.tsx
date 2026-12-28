@@ -1295,7 +1295,35 @@ export function AdminDashboardPage() {
                           </p>
                         </div>
                       </div>
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <select
+                          aria-label={`Branch for ${p.fullName}`}
+                          value={p.branchId || ''}
+                          onChange={async (e) => {
+                            const nextBranchId = e.target.value || null;
+                            await apiFetch(`/api/admin/persons/${p.id}`, {
+                              method: 'PUT',
+                              body: JSON.stringify({
+                                branchId: nextBranchId,
+                                householdId: null,
+                              }),
+                            });
+                            setBanner(
+                              nextBranchId
+                                ? `Moved ${p.fullName} to selected branch.`
+                                : `Moved ${p.fullName} out of branch assignment.`
+                            );
+                            await loadAll();
+                          }}
+                          className="px-2.5 py-1.5 rounded-lg border border-[var(--border-warm)] bg-[var(--bg-canvas)] text-xs"
+                        >
+                          <option value="">No specific branch</option>
+                          {dashboard?.branches.map((b) => (
+                            <option key={b.id} value={b.id}>
+                              {b.name}
+                            </option>
+                          ))}
+                        </select>
                         <Link
                           to={`/tree?focus=${p.id}`}
                           className="px-3 py-1.5 rounded-lg border border-[var(--border-warm)] text-xs font-semibold"
@@ -1949,23 +1977,48 @@ export function AdminDashboardPage() {
                           <p className="font-semibold">{u.display_name}</p>
                           <p className="text-xs text-[var(--text-secondary)]">{u.email}</p>
                         </div>
-                        <select
-                          value={u.role}
-                          disabled={u.id === user.id}
-                          onChange={async (e) => {
-                            await apiFetch(`/api/admin/users/${u.id}`, {
-                              method: 'PATCH',
-                              body: JSON.stringify({ role: e.target.value }),
-                            });
-                            await loadAll();
-                          }}
-                          className="px-2.5 py-1.5 rounded-lg border border-[var(--border-warm)] bg-[var(--bg-surface)] text-xs"
-                        >
-                          <option value="admin">Admin</option>
-                          <option value="coordinator">Coordinator</option>
-                          <option value="contributor">Contributor</option>
-                          <option value="viewer">Viewer</option>
-                        </select>
+                        <div className="flex items-center gap-2">
+                          <select
+                            value={u.role}
+                            disabled={u.id === user.id}
+                            onChange={async (e) => {
+                              await apiFetch(`/api/admin/users/${u.id}`, {
+                                method: 'PATCH',
+                                body: JSON.stringify({ role: e.target.value }),
+                              });
+                              await loadAll();
+                            }}
+                            className="px-2.5 py-1.5 rounded-lg border border-[var(--border-warm)] bg-[var(--bg-surface)] text-xs"
+                          >
+                            <option value="admin">Admin</option>
+                            <option value="coordinator">Coordinator</option>
+                            <option value="contributor">Contributor</option>
+                            <option value="viewer">Viewer</option>
+                          </select>
+                          {u.id !== user.id && (
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                if (
+                                  !window.confirm(
+                                    `Delete user account for ${u.display_name} (${u.email})? This removes their login access and any unapproved pending drafts.`
+                                  )
+                                ) {
+                                  return;
+                                }
+                                await apiFetch(`/api/admin/users/${u.id}`, {
+                                  method: 'DELETE',
+                                });
+                                setBanner(`Removed user account for ${u.display_name}.`);
+                                await loadAll();
+                              }}
+                              className="p-1.5 rounded-lg text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30 cursor-pointer"
+                              title={`Delete ${u.display_name}`}
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          )}
+                        </div>
                       </div>
                     ))}
                   </div>

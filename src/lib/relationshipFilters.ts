@@ -3,16 +3,49 @@ import type { PersonDTO, RelationshipRecord } from '../types/family';
 export type AnchorRelationChoice =
   | 'mother'
   | 'father'
+  | 'grandfather'
+  | 'grandmother'
   | 'daughter'
   | 'son'
+  | 'grandchild'
   | 'sister'
   | 'brother'
+  | 'aunt'
+  | 'uncle'
+  | 'cousin'
   | 'spouse';
 
 export function parseBirthYearFromInput(dateStr?: string | null): number | null {
   if (!dateStr) return null;
   const match = String(dateStr).match(/\b(1[0-9]{3}|20[0-9]{2})\b/);
   return match ? Number(match[1]) : null;
+}
+
+export function getParents(
+  personId: string,
+  relationships: RelationshipRecord[]
+): Array<{ personId: string; role: 'father' | 'mother' | 'parent' | null }> {
+  const result: Array<{ personId: string; role: 'father' | 'mother' | 'parent' | null }> = [];
+  const seen = new Set<string>();
+  for (const rel of relationships) {
+    if (rel.relationship_type === 'parent_child' && rel.person_b_id === personId) {
+      if (!seen.has(rel.person_a_id)) {
+        seen.add(rel.person_a_id);
+        result.push({ personId: rel.person_a_id, role: rel.parent_role });
+      }
+    }
+  }
+  return result;
+}
+
+export function getChildren(personId: string, relationships: RelationshipRecord[]): Set<string> {
+  const children = new Set<string>();
+  for (const rel of relationships) {
+    if (rel.relationship_type === 'parent_child' && rel.person_a_id === personId) {
+      children.add(rel.person_b_id);
+    }
+  }
+  return children;
 }
 
 export function getAncestors(
@@ -109,6 +142,146 @@ export function getSiblings(
   return siblings;
 }
 
+export interface KinshipProfile {
+  parents: Set<string>;
+  grandparents: Set<string>;
+  children: Set<string>;
+  grandchildren: Set<string>;
+  ancestors: Set<string>;
+  descendants: Set<string>;
+  siblings: Set<string>;
+  spouses: Set<string>;
+  auntsUncles: Set<string>;
+  niecesNephews: Set<string>;
+  cousins: Set<string>;
+  forbiddenSpouseIds: Set<string>;
+}
+
+/**
+ * Derives close & extended blood and marriage kinship sets from parent_child, sibling, and spouse records.
+ */
+export function getKinshipProfile(
+  personId: string,
+  relationships: RelationshipRecord[]
+): KinshipProfile {
+  const directParents = getParents(personId, relationships);
+  const parents = new Set(directParents.map((p) => p.personId));
+  const grandparents = new Set<string>();
+  for (const pid of parents) {
+    for (const gp of getParents(pid, relationships)) {
+      grandparents.add(gp.personId);
+    }
+  }
+
+  const children = getChildren(personId, relationships);
+  const grandchildren = new Set<string>();
+  for (const cid of children) {
+    for (const gc of getChildren(cid, relationships)) {
+      grandchildren.add(gc);
+    }
+  }
+
+  const ancestors = getAncestors(personId, relationships);
+  const descendants = getDescendants(personId, relationships);
+  const siblings = getSiblings(personId, relationships);
+  const spouses = getSpouses(personId, relationships);
+
+  // Blood aunts/uncles = siblings of parents (and great-aunts/uncles = siblings of older ancestors)
+  // Plus their spouses (aunts/uncles by marriage)
+  const auntsUncles = new Set<string>();
+  const directAuntsUnclesBlood = new Set<string>();
+  for (const pid of parents) {
+    for (const sib of getSiblings(pid, relationships)) {
+      if (sib !== pid && !parents.has(sib)) {
+        directAuntsUnclesBlood.add(sib);
+        auntsUncles.add(sib);
+        for (const sp of getSpouses(sib, relationships)) {
+          auntsUncles.add(sp);
+        }
+      }
+    }
+  }
+
+  const ancestorSiblings = new Set<string>();
+  for (const anc of ancestors) {
+    for (const sib of getSiblings(anc, relationships)) {
+      if (!ancestors.has(sib) && sib !== personId) {
+        ancestorSiblings.add(sib);
+        auntsUncles.add(sib);
+        for (const sp of getSpouses(sib, relationships)) {
+          auntsUncles.add(sp);
+        }
+      }
+    }
+  }
+
+  // Nieces & nephews = descendants of siblings
+  const niecesNephews = new Set<string>();
+  for (const sib of siblings) {
+    for (const desc of getDescendants(sib, relationships)) {
+      if (desc !== personId && !descendants.has(desc)) {
+        niecesNephews.add(desc);
+      }
+    }
+  }
+
+  // Cousins = children/descendants of aunts/uncles (or older ancestor siblings), excluding direct line & siblings
+  const cousins = new Set<string>();
+  for (const au of directAuntsUnclesBlood) {
+    for (const desc of getDescendants(au, relationships)) {
+      if (desc !== personId && !siblings.has(desc) && !ancestors.has(desc) && !descendants.has(desc)) {
+        cousins.add(desc);
+      }
+    }
+  }
+  for (const ancSib of ancestorSiblings) {
+    for (const desc of getDescendants(ancSib, relationships)) {
+      if (
+        desc !== personId &&
+        !siblings.has(desc) &&
+        !ancestors.has(desc) &&
+        !descendants.has(desc) &&
+        !auntsUncles.has(desc)
+      ) {
+        cousins.add(desc);
+      }
+    }
+  }
+
+  const forbiddenSpouseIds = new Set<string>([
+    personId,
+    ...ancestors,
+    ...descendants,
+    ...siblings,
+    ...auntsUncles,
+    ...niecesNephews,
+    ...cousins,
+  ]);
+  // Also exclude spouses of parents, siblings, children, nieces/nephews, and cousins
+  for (const relId of [...parents, ...siblings, ...children, ...niecesNephews, ...cousins]) {
+    for (const sp of getSpouses(relId, relationships)) {
+      if (!spouses.has(sp)) {
+        forbiddenSpouseIds.add(sp);
+      }
+    }
+  }
+
+  return {
+    parents,
+    grandparents,
+    children,
+    grandchildren,
+    ancestors,
+    descendants,
+    siblings,
+    spouses,
+    auntsUncles,
+    niecesNephews,
+    cousins,
+    forbiddenSpouseIds,
+  };
+}
+
 export interface CandidateFilterContext {
   persons: PersonDTO[];
   relationships: RelationshipRecord[];
@@ -117,11 +290,13 @@ export interface CandidateFilterContext {
   anchorPersonId?: string;
   anchorRelation?: AnchorRelationChoice;
   subjectBirthYear?: number | null;
+  subjectGender?: 'male' | 'female' | 'other' | 'unknown' | '';
   selectedFatherId?: string;
   selectedMotherId?: string;
   selectedSpouseId?: string;
   selectedChildIds?: string[];
   selectedSiblingIds?: string[];
+  includeAlreadyMarriedSpouses?: boolean;
 }
 
 export interface FilteredCandidates {
@@ -141,29 +316,30 @@ export function getRelationshipCandidates(ctx: CandidateFilterContext): Filtered
     anchorPersonId,
     anchorRelation,
     subjectBirthYear,
+    subjectGender = '',
     selectedFatherId = '',
     selectedMotherId = '',
     selectedSpouseId = '',
     selectedChildIds = [],
     selectedSiblingIds = [],
+    includeAlreadyMarriedSpouses = false,
   } = ctx;
 
   const subjectId = recordMode === 'edit' ? targetPersonId : undefined;
   const anchorId = recordMode === 'relative' ? anchorPersonId : undefined;
   const anchorPerson = anchorId ? persons.find((p) => p.id === anchorId) : undefined;
 
-  const subjectAncestors = subjectId ? getAncestors(subjectId, relationships) : new Set<string>();
-  const subjectDescendants = subjectId
-    ? getDescendants(subjectId, relationships)
-    : new Set<string>();
-  const subjectSiblings = subjectId ? getSiblings(subjectId, relationships) : new Set<string>();
-  const subjectSpouses = subjectId ? getSpouses(subjectId, relationships) : new Set<string>();
+  const subjectKin = subjectId ? getKinshipProfile(subjectId, relationships) : null;
+  const anchorKin = anchorId ? getKinshipProfile(anchorId, relationships) : null;
 
-  const anchorAncestors = anchorId ? getAncestors(anchorId, relationships) : new Set<string>();
-  const anchorDescendants = anchorId
-    ? getDescendants(anchorId, relationships)
-    : new Set<string>();
-  const anchorSiblings = anchorId ? getSiblings(anchorId, relationships) : new Set<string>();
+  const subjectAncestors = subjectKin?.ancestors || new Set<string>();
+  const subjectDescendants = subjectKin?.descendants || new Set<string>();
+  const subjectSiblings = subjectKin?.siblings || new Set<string>();
+  const subjectSpouses = subjectKin?.spouses || new Set<string>();
+
+  const anchorAncestors = anchorKin?.ancestors || new Set<string>();
+  const anchorDescendants = anchorKin?.descendants || new Set<string>();
+  const anchorSiblings = anchorKin?.siblings || new Set<string>();
 
   // Any children already chosen on the form (plus their descendants) cannot be parents or spouses
   const formChildSubtree = new Set<string>();
@@ -174,13 +350,41 @@ export function getRelationshipCandidates(ctx: CandidateFilterContext): Filtered
     }
   }
 
-  // Any parents already chosen on the form (plus their ancestors) cannot be children or spouses
+  // Any parents already chosen on the form (plus their extended kinship) cannot be spouses or children
   const formParentAncestors = new Set<string>();
+  const formKinExclusions = new Set<string>();
   for (const pid of [selectedFatherId, selectedMotherId]) {
     if (!pid) continue;
     formParentAncestors.add(pid);
-    for (const a of getAncestors(pid, relationships)) {
+    formKinExclusions.add(pid);
+    const pKin = getKinshipProfile(pid, relationships);
+    for (const a of pKin.ancestors) {
       formParentAncestors.add(a);
+      formKinExclusions.add(a);
+    }
+    // Selecting Father or Mother means their descendants (Siblings, Nieces, Nephews), siblings (Aunts/Uncles), cousins, and spouses are close relatives -> NEVER spouse candidates!
+    for (const desc of pKin.descendants) formKinExclusions.add(desc);
+    for (const sib of pKin.siblings) {
+      formKinExclusions.add(sib);
+      for (const sp of getSpouses(sib, relationships)) formKinExclusions.add(sp);
+      for (const desc of getDescendants(sib, relationships)) formKinExclusions.add(desc);
+    }
+    for (const au of pKin.auntsUncles) formKinExclusions.add(au);
+    for (const c of pKin.cousins) formKinExclusions.add(c);
+    for (const nn of pKin.niecesNephews) formKinExclusions.add(nn);
+  }
+
+  for (const sid of selectedSiblingIds) {
+    formKinExclusions.add(sid);
+    const sKin = getKinshipProfile(sid, relationships);
+    for (const id of [
+      ...sKin.ancestors,
+      ...sKin.siblings,
+      ...sKin.descendants,
+      ...sKin.auntsUncles,
+      ...sKin.cousins,
+    ]) {
+      formKinExclusions.add(id);
     }
   }
 
@@ -192,16 +396,22 @@ export function getRelationshipCandidates(ctx: CandidateFilterContext): Filtered
     if (
       anchorRelation === 'mother' ||
       anchorRelation === 'father' ||
+      anchorRelation === 'grandfather' ||
+      anchorRelation === 'grandmother' ||
+      anchorRelation === 'aunt' ||
+      anchorRelation === 'uncle' ||
+      anchorRelation === 'cousin' ||
       anchorRelation === 'spouse' ||
       anchorRelation === 'brother' ||
       anchorRelation === 'sister'
     ) {
-      // Adding a parent/grandparent, spouse, or sibling of anchorPerson:
-      // anchorPerson's children/grandchildren (and anchorPerson for parent/spouse/sibling) cannot be Father, Mother, or Spouse
       downwardExclusions.add(anchorId);
       for (const d of anchorDescendants) downwardExclusions.add(d);
-    } else if (anchorRelation === 'son' || anchorRelation === 'daughter') {
-      // Adding a child of anchorPerson: anchorPerson's children (siblings of new child) and descendants cannot be Father, Mother, or Spouse
+    } else if (
+      anchorRelation === 'son' ||
+      anchorRelation === 'daughter' ||
+      anchorRelation === 'grandchild'
+    ) {
       for (const d of anchorDescendants) downwardExclusions.add(d);
     }
   }
@@ -215,19 +425,27 @@ export function getRelationshipCandidates(ctx: CandidateFilterContext): Filtered
     if (role === 'father' && p.id === selectedMotherId) return false;
     if (role === 'mother' && p.id === selectedFatherId) return false;
     if (subjectSiblings.has(p.id) || subjectSpouses.has(p.id)) return false;
-
-    // If adding a child below anchorPerson, anchorPerson is already a parent; don't let anchorPerson's siblings be confused as other parent unless spouse
-    if (anchorId && (anchorRelation === 'son' || anchorRelation === 'daughter')) {
-      if (p.id === anchorId) return false; // already connected as parent
+    if (subjectKin && (subjectKin.cousins.has(p.id) || subjectKin.niecesNephews.has(p.id))) {
+      return false;
     }
 
-    // Age sanity: a parent/grandparent cannot be born after or within 10 years of the child
+    if (
+      anchorId &&
+      (anchorRelation === 'son' || anchorRelation === 'daughter' || anchorRelation === 'grandchild') &&
+      p.id === anchorId
+    ) {
+      return false;
+    }
+
     if (subjectBirthYear && p.birthYear && p.birthYear >= subjectBirthYear - 10) {
       return false;
     }
     if (
       anchorId &&
-      (anchorRelation === 'father' || anchorRelation === 'mother') &&
+      (anchorRelation === 'father' ||
+        anchorRelation === 'mother' ||
+        anchorRelation === 'grandfather' ||
+        anchorRelation === 'grandmother') &&
       anchorPerson?.birthYear &&
       p.birthYear &&
       p.birthYear >= anchorPerson.birthYear - 20
@@ -241,23 +459,64 @@ export function getRelationshipCandidates(ctx: CandidateFilterContext): Filtered
   const fathers = persons.filter((p) => isParentCandidate(p, 'father'));
   const mothers = persons.filter((p) => isParentCandidate(p, 'mother'));
 
-  const spouses = persons.filter((p) => {
-    if (downwardExclusions.has(p.id)) return false;
-    if (subjectAncestors.has(p.id) || subjectSiblings.has(p.id)) return false;
-    if (formParentAncestors.has(p.id)) return false;
-    if (selectedSiblingIds.includes(p.id)) return false;
+  // Determine effective gender when known so Spouse excludes same-gender records cleanly
+  let effectiveGender: 'male' | 'female' | '' =
+    subjectGender === 'male' || subjectGender === 'female' ? subjectGender : '';
+  if (!effectiveGender && anchorRelation === 'spouse' && anchorPerson?.gender) {
+    if (anchorPerson.gender === 'male') effectiveGender = 'female';
+    else if (anchorPerson.gender === 'female') effectiveGender = 'male';
+  }
 
-    if (anchorId) {
+  const effectiveBirthYear =
+    subjectBirthYear ||
+    (anchorRelation === 'spouse' ? anchorPerson?.birthYear ?? null : null);
+
+  const spouses = persons.filter((p) => {
+    if (p.id === selectedSpouseId || subjectSpouses.has(p.id)) return true;
+
+    if (downwardExclusions.has(p.id)) return false;
+    if (subjectKin?.forbiddenSpouseIds.has(p.id)) return false;
+    if (formParentAncestors.has(p.id) || formKinExclusions.has(p.id)) return false;
+
+    if (effectiveGender === 'male' && p.gender === 'male') return false;
+    if (effectiveGender === 'female' && p.gender === 'female') return false;
+
+    if (effectiveBirthYear && p.birthYear && Math.abs(effectiveBirthYear - p.birthYear) > 40) {
+      return false;
+    }
+
+    if (anchorId && anchorKin) {
       if (p.id === anchorId) return false;
       if (anchorRelation === 'spouse') {
-        if (anchorAncestors.has(p.id) || anchorSiblings.has(p.id)) return false;
-      }
-      if (anchorRelation === 'father' || anchorRelation === 'mother') {
-        // Grandfather/grandmother cannot be anchorPerson's siblings or descendants;
-        // anchorPerson's *other* parent IS allowed as spouse of the new parent, but anchorPerson's grandparents are ancestors of the co-parent so exclude them if >1 hop up
-        if (anchorSiblings.has(p.id)) return false;
+        if (anchorKin.forbiddenSpouseIds.has(p.id)) return false;
+      } else if (
+        anchorRelation === 'father' ||
+        anchorRelation === 'mother' ||
+        anchorRelation === 'grandfather' ||
+        anchorRelation === 'grandmother'
+      ) {
+        if (anchorSiblings.has(p.id) || anchorKin.auntsUncles.has(p.id) || anchorKin.cousins.has(p.id)) {
+          return false;
+        }
+      } else if (
+        anchorRelation === 'brother' ||
+        anchorRelation === 'sister' ||
+        anchorRelation === 'aunt' ||
+        anchorRelation === 'uncle' ||
+        anchorRelation === 'cousin'
+      ) {
+        if (anchorKin.forbiddenSpouseIds.has(p.id)) return false;
       }
     }
+
+    // Hide people who are already married to someone else unless explicitly requested
+    if (!includeAlreadyMarriedSpouses) {
+      const existingSpouses = getSpouses(p.id, relationships);
+      if (existingSpouses.size > 0) {
+        return false;
+      }
+    }
+
     return true;
   });
 
@@ -266,10 +525,19 @@ export function getRelationshipCandidates(ctx: CandidateFilterContext): Filtered
     if (subjectAncestors.has(p.id) || subjectSiblings.has(p.id) || subjectSpouses.has(p.id)) {
       return false;
     }
+    if (subjectKin && (subjectKin.auntsUncles.has(p.id) || subjectKin.cousins.has(p.id))) {
+      return false;
+    }
     if (formParentAncestors.has(p.id) || p.id === selectedSpouseId || selectedSiblingIds.includes(p.id)) {
       return false;
     }
-    if (anchorId && (anchorRelation === 'father' || anchorRelation === 'mother')) {
+    if (
+      anchorId &&
+      (anchorRelation === 'father' ||
+        anchorRelation === 'mother' ||
+        anchorRelation === 'grandfather' ||
+        anchorRelation === 'grandmother')
+    ) {
       if (anchorAncestors.has(p.id)) return false;
     }
     if (anchorId && anchorRelation === 'spouse') {
@@ -289,7 +557,13 @@ export function getRelationshipCandidates(ctx: CandidateFilterContext): Filtered
     if (formParentAncestors.has(p.id) || formChildSubtree.has(p.id) || p.id === selectedSpouseId) {
       return false;
     }
-    if (anchorId && (anchorRelation === 'father' || anchorRelation === 'mother')) {
+    if (
+      anchorId &&
+      (anchorRelation === 'father' ||
+        anchorRelation === 'mother' ||
+        anchorRelation === 'grandfather' ||
+        anchorRelation === 'grandmother')
+    ) {
       if (anchorDescendants.has(p.id)) return false;
     }
     return true;

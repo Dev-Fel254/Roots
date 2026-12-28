@@ -28,8 +28,11 @@ import { usePreferences } from '../context/PreferencesContext';
 import { apiFetch } from '../lib/api';
 import { clearAllGuidedDrafts, getGuidedDraftStorageKey } from '../lib/draftStorage';
 import {
+  getKinshipProfile,
+  getParents,
   getRelationshipCandidates,
   parseBirthYearFromInput,
+  type AnchorRelationChoice,
 } from '../lib/relationshipFilters';
 import type {
   AvatarConfig,
@@ -49,14 +52,7 @@ interface DuplicateMatchItem {
   reasons: string[];
 }
 
-type RelationChoice =
-  | 'mother'
-  | 'father'
-  | 'daughter'
-  | 'son'
-  | 'sister'
-  | 'brother'
-  | 'spouse';
+type RelationChoice = AnchorRelationChoice;
 
 interface DraftState {
   recordMode: 'new' | 'edit' | 'relative';
@@ -156,6 +152,9 @@ export function AddDetailsPage() {
   const [submittedId, setSubmittedId] = useState<string | null>(null);
   const [tutorialOpen, setTutorialOpen] = useState(false);
   const [tutorialTrack, setTutorialTrack] = useState<TutorialTrack>('personal');
+  const [extendedSide, setExtendedSide] = useState<'paternal' | 'maternal'>('paternal');
+  const [extendedConnectorId, setExtendedConnectorId] = useState('');
+  const [includeMarriedSpouses, setIncludeMarriedSpouses] = useState(false);
   const [draftOwnerKey, setDraftOwnerKey] = useState<string>(() =>
     getGuidedDraftStorageKey(user?.id)
   );
@@ -377,6 +376,16 @@ export function AddDetailsPage() {
     !user &&
     (isProtectedUrlMode || draft.recordMode === 'edit' || draft.recordMode === 'relative');
 
+  const anchorKin = useMemo(
+    () => (draft.anchorPersonId ? getKinshipProfile(draft.anchorPersonId, relationships) : null),
+    [draft.anchorPersonId, relationships]
+  );
+
+  const anchorParents = useMemo(
+    () => (draft.anchorPersonId ? getParents(draft.anchorPersonId, relationships) : []),
+    [draft.anchorPersonId, relationships]
+  );
+
   const relationshipCandidates = useMemo(() => {
     return getRelationshipCandidates({
       persons,
@@ -386,11 +395,13 @@ export function AddDetailsPage() {
       anchorPersonId: draft.anchorPersonId || undefined,
       anchorRelation: draft.anchorRelation,
       subjectBirthYear: parseBirthYearFromInput(draft.birthDate),
+      subjectGender: draft.gender,
       selectedFatherId: draft.fatherId,
       selectedMotherId: draft.motherId,
       selectedSpouseId: draft.spouseId,
       selectedChildIds: draft.childIds,
       selectedSiblingIds: draft.siblingIds,
+      includeAlreadyMarriedSpouses: includeMarriedSpouses,
     });
   }, [
     persons,
@@ -400,11 +411,13 @@ export function AddDetailsPage() {
     draft.anchorPersonId,
     draft.anchorRelation,
     draft.birthDate,
+    draft.gender,
     draft.fatherId,
     draft.motherId,
     draft.spouseId,
     draft.childIds,
     draft.siblingIds,
+    includeMarriedSpouses,
   ]);
 
   const selectExistingPersonForCorrection = (p: PersonDTO) => {
@@ -424,6 +437,7 @@ export function AddDetailsPage() {
       occupation: p.occupation || '',
       biography: p.biography || '',
       branchId: p.branchId || '',
+      householdId: p.householdId || '',
       photoId: p.photoId,
       photoUrl: p.photoUrl,
       avatarConfig: p.avatarConfig || DEFAULT_AVATAR_CONFIG,
@@ -441,16 +455,78 @@ export function AddDetailsPage() {
     }> = [];
 
     if (draft.recordMode === 'relative' && draft.anchorPersonId) {
+      const sideParent =
+        anchorParents.find((ap) =>
+          extendedSide === 'paternal'
+            ? ap.role === 'father' || persons.find((p) => p.id === ap.personId)?.gender === 'male'
+            : ap.role === 'mother' || persons.find((p) => p.id === ap.personId)?.gender === 'female'
+        ) || anchorParents[0];
+
       if (draft.anchorRelation === 'mother' || draft.anchorRelation === 'father') {
-        // Adding a parent ABOVE anchorPersonId!
         rels.push({
           type: 'parent_child',
           existingPersonId: draft.anchorPersonId,
           newPersonRole: 'parent',
           parentRole: draft.anchorRelation,
         });
+      } else if (
+        draft.anchorRelation === 'grandfather' ||
+        draft.anchorRelation === 'grandmother'
+      ) {
+        const parentTargetId = extendedConnectorId || sideParent?.personId;
+        if (parentTargetId) {
+          rels.push({
+            type: 'parent_child',
+            existingPersonId: parentTargetId,
+            newPersonRole: 'parent',
+            parentRole: draft.anchorRelation === 'grandfather' ? 'father' : 'mother',
+          });
+        }
+      } else if (draft.anchorRelation === 'uncle' || draft.anchorRelation === 'aunt') {
+        const parentTargetId = extendedConnectorId || sideParent?.personId;
+        if (parentTargetId) {
+          rels.push({ type: 'sibling', existingPersonId: parentTargetId });
+          // Also connect to that parent's parents (grandparents) if documented on the tree
+          for (const gp of getParents(parentTargetId, relationships)) {
+            rels.push({
+              type: 'parent_child',
+              existingPersonId: gp.personId,
+              newPersonRole: 'child',
+              parentRole: gp.role || 'parent',
+            });
+          }
+        }
+      } else if (draft.anchorRelation === 'cousin') {
+        if (extendedConnectorId) {
+          const parentPerson = persons.find((p) => p.id === extendedConnectorId);
+          rels.push({
+            type: 'parent_child',
+            existingPersonId: extendedConnectorId,
+            newPersonRole: 'child',
+            parentRole:
+              parentPerson?.gender === 'male'
+                ? 'father'
+                : parentPerson?.gender === 'female'
+                  ? 'mother'
+                  : 'parent',
+          });
+        }
+      } else if (draft.anchorRelation === 'grandchild') {
+        if (extendedConnectorId) {
+          const childParent = persons.find((p) => p.id === extendedConnectorId);
+          rels.push({
+            type: 'parent_child',
+            existingPersonId: extendedConnectorId,
+            newPersonRole: 'child',
+            parentRole:
+              childParent?.gender === 'male'
+                ? 'father'
+                : childParent?.gender === 'female'
+                  ? 'mother'
+                  : 'parent',
+          });
+        }
       } else if (draft.anchorRelation === 'daughter' || draft.anchorRelation === 'son') {
-        // Adding a child BELOW anchorPersonId!
         const anchorGender = anchorPerson?.gender;
         rels.push({
           type: 'parent_child',
@@ -958,28 +1034,43 @@ export function AddDetailsPage() {
                       [
                         { id: 'mother', label: 'Mother (Above)' },
                         { id: 'father', label: 'Father (Above)' },
+                        { id: 'grandmother', label: 'Grandmother (2 Above)' },
+                        { id: 'grandfather', label: 'Grandfather (2 Above)' },
                         { id: 'daughter', label: 'Daughter (Below)' },
                         { id: 'son', label: 'Son (Below)' },
+                        { id: 'grandchild', label: 'Grandchild (2 Below)' },
                         { id: 'sister', label: 'Sister' },
                         { id: 'brother', label: 'Brother' },
+                        { id: 'aunt', label: 'Aunty / Aunt' },
+                        { id: 'uncle', label: 'Uncle' },
+                        { id: 'cousin', label: 'Cousin' },
                         { id: 'spouse', label: 'Spouse / Partner' },
                       ] as const
                     ).map((rel) => (
                       <button
                         key={rel.id}
                         type="button"
-                        onClick={() =>
+                        onClick={() => {
+                          setExtendedConnectorId('');
                           setDraft({
                             ...draft,
                             anchorRelation: rel.id,
                             gender:
-                              rel.id === 'mother' || rel.id === 'daughter' || rel.id === 'sister'
+                              rel.id === 'mother' ||
+                              rel.id === 'grandmother' ||
+                              rel.id === 'daughter' ||
+                              rel.id === 'sister' ||
+                              rel.id === 'aunt'
                                 ? 'female'
-                                : rel.id === 'father' || rel.id === 'son' || rel.id === 'brother'
+                                : rel.id === 'father' ||
+                                    rel.id === 'grandfather' ||
+                                    rel.id === 'son' ||
+                                    rel.id === 'brother' ||
+                                    rel.id === 'uncle'
                                   ? 'male'
                                   : draft.gender,
-                          })
-                        }
+                          });
+                        }}
                         className={`p-3 rounded-xl border font-semibold text-sm text-center cursor-pointer ${
                           draft.anchorRelation === rel.id
                             ? 'bg-[#1B3B2B] text-[#FAF6EE] border-[#1B3B2B]'
@@ -1262,9 +1353,129 @@ export function AddDetailsPage() {
               ) : (
                 <>
                   {draft.recordMode === 'relative' && anchorPerson && (
-                    <div className="rounded-2xl bg-[var(--bg-muted)] p-4 border border-[var(--border-warm)] text-sm font-medium">
-                      Primary connection: <strong>{draft.fullName || 'New person'}</strong> will be linked as{' '}
-                      <strong>{anchorPerson.fullName}</strong>’s <strong>{draft.anchorRelation}</strong>.
+                    <div className="rounded-2xl bg-[var(--bg-muted)] p-4 border border-[var(--border-warm)] text-sm space-y-3">
+                      <p className="font-medium">
+                        Primary connection: <strong>{draft.fullName || 'New person'}</strong> will be linked as{' '}
+                        <strong>{anchorPerson.fullName}</strong>’s <strong>{draft.anchorRelation}</strong>.
+                      </p>
+
+                      {(draft.anchorRelation === 'grandfather' ||
+                        draft.anchorRelation === 'grandmother' ||
+                        draft.anchorRelation === 'uncle' ||
+                        draft.anchorRelation === 'aunt') && (
+                        <div className="space-y-2 pt-1">
+                          <span className="block font-semibold text-xs uppercase tracking-wide text-[var(--text-secondary)]">
+                            Which parent&apos;s side is this?
+                          </span>
+                          <div className="flex flex-wrap gap-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setExtendedSide('paternal');
+                                setExtendedConnectorId('');
+                              }}
+                              className={`px-3.5 py-2 rounded-xl border text-xs font-bold cursor-pointer ${
+                                extendedSide === 'paternal'
+                                  ? 'bg-[#1B3B2B] text-[#FAF6EE] border-[#1B3B2B]'
+                                  : 'bg-[var(--bg-surface)] border-[var(--border-warm)]'
+                              }`}
+                            >
+                              Father&apos;s Side (Paternal)
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setExtendedSide('maternal');
+                                setExtendedConnectorId('');
+                              }}
+                              className={`px-3.5 py-2 rounded-xl border text-xs font-bold cursor-pointer ${
+                                extendedSide === 'maternal'
+                                  ? 'bg-[#1B3B2B] text-[#FAF6EE] border-[#1B3B2B]'
+                                  : 'bg-[var(--bg-surface)] border-[var(--border-warm)]'
+                              }`}
+                            >
+                              Mother&apos;s Side (Maternal)
+                            </button>
+                          </div>
+                          {anchorParents.length > 0 ? (
+                            <div>
+                              <label className="block text-xs font-semibold mb-1">
+                                Connecting through parent:
+                              </label>
+                              <select
+                                value={extendedConnectorId}
+                                onChange={(e) => setExtendedConnectorId(e.target.value)}
+                                className="w-full px-3 py-2 rounded-xl border border-[var(--border-warm)] bg-[var(--bg-surface)] text-sm"
+                              >
+                                <option value="">
+                                  Auto-select ({extendedSide === 'paternal' ? "Father's side" : "Mother's side"})
+                                </option>
+                                {anchorParents.map((ap) => {
+                                  const parentObj = persons.find((x) => x.id === ap.personId);
+                                  return (
+                                    <option key={ap.personId} value={ap.personId}>
+                                      {parentObj?.fullName} ({ap.role || 'parent'})
+                                    </option>
+                                  );
+                                })}
+                              </select>
+                            </div>
+                          ) : (
+                            <p className="text-xs text-amber-800 dark:text-amber-200">
+                              Note: {anchorPerson.fullName.split(' ')[0]}&apos;s parents are not added yet—add their mother or father afterwards, or connect via Father/Mother pickers below.
+                            </p>
+                          )}
+                        </div>
+                      )}
+
+                      {draft.anchorRelation === 'cousin' && (
+                        <div className="space-y-1.5 pt-1">
+                          <label className="block font-semibold text-xs uppercase tracking-wide text-[var(--text-secondary)]">
+                            Who is this cousin&apos;s parent (Aunt or Uncle)?
+                          </label>
+                          <select
+                            value={extendedConnectorId}
+                            onChange={(e) => setExtendedConnectorId(e.target.value)}
+                            className="w-full px-3 py-2 rounded-xl border border-[var(--border-warm)] bg-[var(--bg-surface)] text-sm"
+                          >
+                            <option value="">Select Aunt or Uncle (or use Father/Mother below)...</option>
+                            {persons
+                              .filter((p) => anchorKin?.auntsUncles.has(p.id))
+                              .map((p) => (
+                                <option key={p.id} value={p.id}>
+                                  {p.fullName}
+                                </option>
+                              ))}
+                          </select>
+                          {persons.filter((p) => anchorKin?.auntsUncles.has(p.id)).length === 0 && (
+                            <p className="text-xs text-[var(--text-secondary)]">
+                              You can pick this cousin&apos;s mother or father directly in the Father / Mother fields below.
+                            </p>
+                          )}
+                        </div>
+                      )}
+
+                      {draft.anchorRelation === 'grandchild' && (
+                        <div className="space-y-1.5 pt-1">
+                          <label className="block font-semibold text-xs uppercase tracking-wide text-[var(--text-secondary)]">
+                            Which son or daughter is this grandchild&apos;s parent?
+                          </label>
+                          <select
+                            value={extendedConnectorId}
+                            onChange={(e) => setExtendedConnectorId(e.target.value)}
+                            className="w-full px-3 py-2 rounded-xl border border-[var(--border-warm)] bg-[var(--bg-surface)] text-sm"
+                          >
+                            <option value="">Select son or daughter...</option>
+                            {persons
+                              .filter((p) => anchorKin?.children.has(p.id))
+                              .map((p) => (
+                                <option key={p.id} value={p.id}>
+                                  {p.fullName}
+                                </option>
+                              ))}
+                          </select>
+                        </div>
+                      )}
                     </div>
                   )}
 
@@ -1317,6 +1528,14 @@ export function AddDetailsPage() {
                           </option>
                         ))}
                       </select>
+                      <label className="mt-1.5 flex items-center gap-1.5 text-xs text-[var(--text-secondary)] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={includeMarriedSpouses}
+                          onChange={(e) => setIncludeMarriedSpouses(e.target.checked)}
+                        />
+                        Show relatives who already have a spouse recorded (for remarriages)
+                      </label>
                     </div>
 
                     <div>

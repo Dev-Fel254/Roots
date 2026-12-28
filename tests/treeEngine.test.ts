@@ -15,7 +15,7 @@ import {
 import { approveSubmission, insertRelationshipSafe } from '../server/src/services/submissionService.js';
 import { getHydratedFamilySnapshot } from '../server/src/services/familyQueryService.js';
 import { resolveMediaUrl } from '../server/src/services/imageService.js';
-import { getRelationshipCandidates } from '../src/lib/relationshipFilters.js';
+import { getKinshipProfile, getRelationshipCandidates } from '../src/lib/relationshipFilters.js';
 import type { PersonRecord, RelationshipRecord } from '../server/src/types/domain.js';
 import { newId, nowIso } from '../server/src/utils/security.js';
 
@@ -373,6 +373,48 @@ describe('Database Migrations, Approval Workflow & Lineage', () => {
     expect(dups.length).toBeGreaterThan(0);
     expect(dups[0].personId).toBe('p_felix');
     expect(dups[0].matchLevel).toBe('high');
+
+    await db.close();
+  });
+
+  it('excludes aunts, uncles, cousins, siblings, and already-married relatives from Spouse dropdown and derives kinship', async () => {
+    const db = new SqliteAdapter(':memory:');
+    await runMigrations(db);
+    await seedDemoData(db);
+    const snapshot = await getHydratedFamilySnapshot(db, 'admin');
+
+    // Kinship derivation for Elena (daughter of Thomas & Maya, niece of Aunt Nora)
+    const elenaKin = getKinshipProfile('person_elena', snapshot.relationships as any);
+    expect(elenaKin.grandparents.has('person_arthur')).toBe(true);
+    expect(elenaKin.auntsUncles.has('person_nora')).toBe(true);
+
+    // Selecting Aunt Nora's or Cousin's name in Spouse must be blocked for Elena and for someone adding themselves with Father = Thomas
+    const elenaCandidates = getRelationshipCandidates({
+      persons: snapshot.persons,
+      relationships: snapshot.relationships as any,
+      recordMode: 'edit',
+      targetPersonId: 'person_elena',
+      subjectBirthYear: 1995,
+      subjectGender: 'female',
+    });
+    const elenaSpouseIds = new Set(elenaCandidates.spouses.map((p) => p.id));
+    expect(elenaSpouseIds.has('person_nora')).toBe(false);
+    expect(elenaSpouseIds.has('person_daniel')).toBe(false);
+    expect(elenaSpouseIds.has('person_arthur')).toBe(false);
+    expect(elenaSpouseIds.has('person_samuel')).toBe(false);
+
+    const newChildOfThomas = getRelationshipCandidates({
+      persons: snapshot.persons,
+      relationships: snapshot.relationships as any,
+      recordMode: 'new',
+      selectedFatherId: 'person_thomas',
+      subjectGender: 'male',
+    });
+    const newChildSpouseIds = new Set(newChildOfThomas.spouses.map((p) => p.id));
+    // Aunt Nora and Nora's husband/children (cousins) must never show up in Spouse dropdown
+    expect(newChildSpouseIds.has('person_nora')).toBe(false);
+    expect(newChildSpouseIds.has('person_maya')).toBe(false);
+    expect(newChildSpouseIds.has('person_elena')).toBe(false);
 
     await db.close();
   });

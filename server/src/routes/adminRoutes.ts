@@ -325,6 +325,7 @@ const directPersonSchema = z.object({
   photoId: z.string().nullable().optional(),
   avatarConfig: z.record(z.unknown()).optional(),
   branchId: z.string().nullable().optional(),
+  householdId: z.string().nullable().optional(),
   confidenceLevel: z
     .enum(['verified', 'documented', 'corroborated', 'oral_history', 'unverified', 'unknown'])
     .default('documented'),
@@ -488,16 +489,16 @@ adminRouter.put(
 
     await db.transaction(async (tx) => {
       await tx.execute(
-        `UPDATE persons SET
-          full_name = ?, other_names = ?, gender = ?,
-          birth_date = ?, birth_year = ?, birth_date_approx = ?,
-          death_date = ?, death_year = ?, death_date_approx = ?,
-          is_living = ?, birthplace = ?, residence = ?,
-          occupation = ?, biography = ?, photo_id = ?,
-          avatar_config = ?, branch_id = ?, confidence_level = ?,
-          confidence_source = ?, visibility = ?, hide_exact_birth_for_living = ?,
-          updated_at = ?
-         WHERE id = ?`,
+          `UPDATE persons SET
+            full_name = ?, other_names = ?, gender = ?,
+            birth_date = ?, birth_year = ?, birth_date_approx = ?,
+            death_date = ?, death_year = ?, death_date_approx = ?,
+            is_living = ?, birthplace = ?, residence = ?,
+            occupation = ?, biography = ?, photo_id = ?,
+            avatar_config = ?, branch_id = ?, household_id = ?, confidence_level = ?,
+            confidence_source = ?, visibility = ?, hide_exact_birth_for_living = ?,
+            updated_at = ?
+           WHERE id = ?`,
         [
           d.fullName?.trim() || existing.full_name,
           d.otherNames !== undefined ? d.otherNames : existing.other_names,
@@ -515,7 +516,10 @@ adminRouter.put(
           d.biography !== undefined ? d.biography : existing.biography,
           d.photoId !== undefined ? d.photoId : existing.photo_id,
           d.avatarConfig ? JSON.stringify(d.avatarConfig) : existing.avatar_config,
-          d.branchId !== undefined ? d.branchId : existing.branch_id,
+          d.branchId !== undefined ? (d.branchId?.trim() || null) : existing.branch_id,
+          d.householdId !== undefined
+            ? d.householdId?.trim() || null
+            : existing.household_id || null,
           d.confidenceLevel || existing.confidence_level,
           d.confidenceSource !== undefined ? d.confidenceSource : existing.confidence_source,
           d.visibility || existing.visibility,
@@ -1033,6 +1037,101 @@ adminRouter.patch(
       nowIso(),
       req.params.id,
     ]);
+    res.json({ ok: true });
+  })
+);
+
+adminRouter.delete(
+  '/users/:id',
+  asyncHandler(async (req, res) => {
+    const db = getDb();
+    const targetUserId = req.params.id;
+    if (targetUserId === req.user!.id) {
+      res.status(400).json({ error: 'You cannot delete your own administrator account.' });
+      return;
+    }
+
+    const existing = await db.queryOne<{ id: string; display_name: string; email: string }>(
+      'SELECT id, display_name, email FROM users WHERE id = ?',
+      [targetUserId]
+    );
+    if (!existing) {
+      res.status(404).json({ error: 'User not found.' });
+      return;
+    }
+
+    const deletePending = req.query.deletePending !== 'false';
+    const ts = nowIso();
+
+    await db.transaction(async (tx) => {
+      if (deletePending) {
+        const pendingSubs = await tx.query<{ id: string }>(
+          "SELECT id FROM submissions WHERE submitted_by_user_id = ? AND status IN ('pending', 'declined', 'clarification_requested')",
+          [targetUserId]
+        );
+        for (const s of pendingSubs) {
+          await tx.execute('DELETE FROM submission_changes WHERE submission_id = ?', [s.id]);
+          await tx.execute('DELETE FROM approval_history WHERE submission_id = ?', [s.id]);
+          await tx.execute('DELETE FROM submissions WHERE id = ?', [s.id]);
+        }
+      }
+
+      await tx.execute('DELETE FROM sessions WHERE user_id = ?', [targetUserId]);
+      await tx.execute('DELETE FROM branch_memberships WHERE user_id = ?', [targetUserId]);
+      await tx.execute('UPDATE branch_memberships SET assigned_by = NULL WHERE assigned_by = ?', [
+        targetUserId,
+      ]);
+      await tx.execute(
+        'UPDATE family_branches SET coordinator_user_id = NULL WHERE coordinator_user_id = ?',
+        [targetUserId]
+      );
+      await tx.execute('UPDATE households SET created_by = NULL WHERE created_by = ?', [
+        targetUserId,
+      ]);
+      await tx.execute('UPDATE invitations SET created_by = NULL WHERE created_by = ?', [
+        targetUserId,
+      ]);
+      await tx.execute('UPDATE invitations SET used_by = NULL WHERE used_by = ?', [targetUserId]);
+      await tx.execute('UPDATE invitations SET revoked_by = NULL WHERE revoked_by = ?', [
+        targetUserId,
+      ]);
+      await tx.execute('UPDATE photographs SET uploaded_by = NULL WHERE uploaded_by = ?', [
+        targetUserId,
+      ]);
+      await tx.execute('UPDATE persons SET created_by = NULL WHERE created_by = ?', [targetUserId]);
+      await tx.execute('UPDATE family_stories SET author_id = NULL WHERE author_id = ?', [
+        targetUserId,
+      ]);
+      await tx.execute(
+        'UPDATE submissions SET submitted_by_user_id = NULL WHERE submitted_by_user_id = ?',
+        [targetUserId]
+      );
+      await tx.execute('UPDATE submissions SET reviewed_by = NULL WHERE reviewed_by = ?', [
+        targetUserId,
+      ]);
+      await tx.execute('UPDATE approval_history SET actor_user_id = NULL WHERE actor_user_id = ?', [
+        targetUserId,
+      ]);
+      await tx.execute('UPDATE activity_logs SET actor_user_id = NULL WHERE actor_user_id = ?', [
+        targetUserId,
+      ]);
+
+      await tx.execute('DELETE FROM users WHERE id = ?', [targetUserId]);
+
+      await tx.execute(
+        `INSERT INTO activity_logs (id, actor_user_id, actor_name, action_type, entity_type, entity_id, summary, created_at)
+         VALUES (?, ?, ?, 'delete_user', 'user', ?, ?, ?)`,
+        [
+          newId('act'),
+          req.user!.id,
+          req.user!.displayName,
+          targetUserId,
+          `Removed user account ${existing.display_name} (${existing.email}).`,
+          ts,
+        ]
+      );
+    });
+
     res.json({ ok: true });
   })
 );

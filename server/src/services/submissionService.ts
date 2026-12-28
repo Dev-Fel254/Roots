@@ -204,9 +204,10 @@ export async function approveSubmission(
     }
 
     const payload = JSON.parse(sub.payload_json) as SubmissionPayload;
+    const normOpt = (v?: string | null) => (v && v.trim() ? v.trim() : null);
     const effectiveFamilyId = sub.family_id || payload.person?.familyId || 'family_default';
-    const effectiveBranchId = sub.branch_id || payload.person?.branchId || null;
-    const effectiveHouseholdId = sub.household_id || payload.person?.householdId || null;
+    const effectiveBranchId = normOpt(sub.branch_id) || normOpt(payload.person?.branchId);
+    const effectiveHouseholdId = normOpt(sub.household_id) || normOpt(payload.person?.householdId);
 
     let subjectPersonId =
       mergeIntoPersonId || sub.target_person_id || payload.targetPersonId || undefined;
@@ -392,8 +393,8 @@ export async function approveSubmission(
           p.biography !== undefined ? p.biography : existing.biography,
           nextPhotoId,
           p.avatarConfig ? JSON.stringify(p.avatarConfig) : existing.avatar_config,
-          p.branchId !== undefined ? p.branchId : existing.branch_id,
-          p.householdId !== undefined ? p.householdId : existing.household_id || null,
+          p.branchId !== undefined ? normOpt(p.branchId) : existing.branch_id,
+          p.householdId !== undefined ? normOpt(p.householdId) : existing.household_id || null,
           ts,
           subjectPersonId,
         ]
